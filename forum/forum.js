@@ -1,17 +1,18 @@
 (function () {
     const API = (window.FORUM_API || "").replace(/\/+$/, "");
+    const TOKEN_KEY = "2020mods_forum_token";
     const BOARDS = [
         { id: "information", code: "/info/", label: "Information", desc: "Rules, announcements, and official updates (admin-only posting)." },
         { id: "mods", code: "/mods/", label: "Mods & Projects", desc: "Discussion of 2020mods projects, releases, and bug reports." },
-        { id: "offtopic", code: "/off/", label: "Off-topic", desc: "General anonymous discussion." },
-        { id: "suggestions", code: "/sug/", label: "Suggestions", desc: "Ideas, fixes, and anonymous feedback." },
+        { id: "offtopic", code: "/off/", label: "Off-topic", desc: "General discussion." },
+        { id: "suggestions", code: "/sug/", label: "Suggestions", desc: "Ideas, fixes, and feedback." },
     ];
 
     const app = document.getElementById("forum-app");
     if (!app) return;
 
-    let adminToken = "";
-    let adminVerified = false;
+    let sessionToken = localStorage.getItem(TOKEN_KEY) || "";
+    let currentUser = null; // { username, role }
     let showNewThreadForm = false;
 
     function el(tag, attrs, text) {
@@ -36,16 +37,38 @@
     async function apiFetch(path, options) {
         const opts = options || {};
         const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
-        if (adminVerified && adminToken) headers["X-Admin-Token"] = adminToken;
+        if (sessionToken) headers["Authorization"] = "Bearer " + sessionToken;
         const res = await fetch(API + path, Object.assign({}, opts, { headers }));
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Request failed (" + res.status + ")");
         return data;
     }
 
+    async function initSession() {
+        if (!sessionToken || !API) {
+            currentUser = null;
+            return;
+        }
+        try {
+            const data = await apiFetch("/api/auth/me");
+            currentUser = data.user || null;
+            if (!currentUser) {
+                sessionToken = "";
+                localStorage.removeItem(TOKEN_KEY);
+            }
+        } catch {
+            currentUser = null;
+        }
+    }
+
+    function isAdmin() {
+        return Boolean(currentUser && currentUser.role === "admin");
+    }
+
     function parseHash() {
         const raw = (window.location.hash || "#mods").replace(/^#/, "");
-        if (raw === "mod") return { mode: "mod" };
+        if (raw === "auth") return { mode: "auth" };
+        if (raw === "admin") return { mode: "admin" };
         const threadMatch = raw.match(/^thread\/(\d+)$/);
         if (threadMatch) return { mode: "thread", id: Number(threadMatch[1]) };
         const board = BOARDS.find((b) => b.id === raw);
@@ -69,87 +92,233 @@
         const bar = el("div", { className: "board-bar" });
         const links = el("div", { className: "board-links", role: "navigation", "aria-label": "Forum boards" });
         for (const b of BOARDS) {
-            const a = el(
-                "a",
-                {
-                    href: "#" + b.id,
-                    className: "forum-btn" + (activeBoardId === b.id ? " active" : ""),
-                },
-                b.code + " " + b.label
+            links.appendChild(
+                el(
+                    "a",
+                    {
+                        href: "#" + b.id,
+                        className: "forum-btn" + (activeBoardId === b.id ? " active" : ""),
+                    },
+                    b.code + " " + b.label
+                )
             );
-            links.appendChild(a);
         }
         bar.appendChild(links);
 
-        if (adminVerified) {
-            const badge = el("a", { href: "#mod", className: "forum-btn active" }, "MOD ACTIVE");
-            bar.appendChild(badge);
+        const right = el("div", { className: "board-links" });
+        if (currentUser) {
+            if (isAdmin()) {
+                right.appendChild(
+                    el("a", { href: "#admin", className: "forum-btn" + (activeBoardId === "admin" ? " active" : "") }, "Admin")
+                );
+            }
+            const logoutBtn = el("button", { type: "button", className: "forum-btn" }, currentUser.username + " [Logout]");
+            logoutBtn.addEventListener("click", async () => {
+                try {
+                    await apiFetch("/api/auth/logout", { method: "POST" });
+                } catch {}
+                sessionToken = "";
+                currentUser = null;
+                localStorage.removeItem(TOKEN_KEY);
+                route();
+            });
+            right.appendChild(logoutBtn);
+        } else {
+            right.appendChild(
+                el("a", { href: "#auth", className: "forum-btn" + (activeBoardId === "auth" ? " active" : "") }, "Login / Register")
+            );
         }
+        bar.appendChild(right);
         return bar;
     }
 
-    async function renderModPanel() {
+    async function renderAuthPage() {
         app.textContent = "";
-        app.appendChild(renderBoardBar(null));
+        app.appendChild(renderBoardBar("auth"));
 
         const header = el("div", { className: "board-header" });
-        header.appendChild(el("h1", { id: "forum-title" }, "Moderation login"));
+        header.appendChild(el("h1", { id: "forum-title" }, "Account"));
         app.appendChild(header);
 
-        const form = el("form", { className: "forum-form" });
-        const field = el("div", { className: "forum-field" });
-        field.appendChild(el("label", { for: "mod-token" }, "Admin token (verified by server)"));
-        const input = el("input", {
-            id: "mod-token",
-            type: "password",
-            className: "forum-input",
-            placeholder: "Enter ADMIN_TOKEN",
-            required: "required",
-        });
-        field.appendChild(input);
-        form.appendChild(field);
+        let mode = "login";
+        const modeBar = el("div", { className: "forum-actions" });
+        modeBar.style.marginBottom = "12px";
+        const loginTab = el("button", { type: "button", className: "forum-btn active" }, "Login");
+        const regTab = el("button", { type: "button", className: "forum-btn" }, "Register");
+        modeBar.appendChild(loginTab);
+        modeBar.appendChild(regTab);
+        app.appendChild(modeBar);
 
-        const actions = el("div", { className: "forum-actions" });
-        const submitBtn = el("button", { type: "submit", className: "forum-btn" }, "Verify & enable");
-        const logoutBtn = el("button", { type: "button", className: "forum-btn" }, "Disable mod mode");
-        const status = el("span", { className: "forum-status-msg" }, adminVerified ? "Mod mode is active." : "");
-        actions.appendChild(submitBtn);
-        if (adminVerified) actions.appendChild(logoutBtn);
-        actions.appendChild(status);
-        form.appendChild(actions);
+        const formWrap = el("div");
+        app.appendChild(formWrap);
 
-        logoutBtn.addEventListener("click", () => {
-            adminToken = "";
-            adminVerified = false;
-            window.location.hash = "#mods";
-        });
+        async function drawForm() {
+            formWrap.textContent = "";
+            loginTab.className = "forum-btn" + (mode === "login" ? " active" : "");
+            regTab.className = "forum-btn" + (mode === "register" ? " active" : "");
 
-        form.addEventListener("submit", async (e) => {
-            e.preventDefault();
-            submitBtn.disabled = true;
-            status.textContent = "Verifying...";
-            try {
-                const candidate = input.value.trim();
-                const res = await fetch(API + "/api/admin/verify", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json", "X-Admin-Token": candidate },
-                });
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok || !data.ok) {
-                    throw new Error(data.error || "Invalid token");
+            const form = el("form", { className: "forum-form" });
+            form.appendChild(el("h2", null, mode === "login" ? "Log in" : "Create account (no email or phone required)"));
+
+            const userField = el("div", { className: "forum-field" });
+            userField.appendChild(el("label", { for: "auth-user" }, "Username"));
+            const userInput = el("input", {
+                id: "auth-user",
+                className: "forum-input",
+                type: "text",
+                maxlength: "24",
+                autocomplete: "username",
+                required: "required",
+            });
+            userField.appendChild(userInput);
+            form.appendChild(userField);
+
+            const passField = el("div", { className: "forum-field" });
+            passField.appendChild(el("label", { for: "auth-pass" }, "Password"));
+            const passInput = el("input", {
+                id: "auth-pass",
+                className: "forum-input",
+                type: "password",
+                autocomplete: mode === "login" ? "current-password" : "new-password",
+                required: "required",
+            });
+            passField.appendChild(passInput);
+            form.appendChild(passField);
+
+            const captchaField = el("div", { className: "forum-field" });
+            const captchaLabel = el("label", { for: "auth-captcha" }, "Captcha: loading...");
+            const captchaInput = el("input", {
+                id: "auth-captcha",
+                className: "forum-input",
+                type: "text",
+                inputmode: "numeric",
+                required: "required",
+            });
+            captchaField.appendChild(captchaLabel);
+            captchaField.appendChild(captchaInput);
+            form.appendChild(captchaField);
+
+            let captchaToken = "";
+            async function loadCaptcha() {
+                captchaLabel.textContent = "Captcha: loading...";
+                captchaInput.value = "";
+                try {
+                    const c = await apiFetch("/api/captcha");
+                    captchaToken = c.token;
+                    captchaLabel.textContent = "Captcha: " + c.question;
+                } catch {
+                    captchaLabel.textContent = "Captcha failed to load";
                 }
-                adminToken = candidate;
-                adminVerified = true;
-                window.location.hash = "#information";
-            } catch (err) {
-                adminToken = "";
-                adminVerified = false;
-                status.textContent = "Error: " + err.message;
-                submitBtn.disabled = false;
             }
-        });
+            loadCaptcha();
 
-        app.appendChild(form);
+            const actions = el("div", { className: "forum-actions" });
+            const submitBtn = el("button", { type: "submit", className: "forum-btn" }, mode === "login" ? "Log in" : "Register");
+            const refreshBtn = el("button", { type: "button", className: "forum-btn" }, "New captcha");
+            const msg = el("span", { className: "forum-status-msg" }, "");
+            refreshBtn.addEventListener("click", loadCaptcha);
+            actions.appendChild(submitBtn);
+            actions.appendChild(refreshBtn);
+            actions.appendChild(msg);
+            form.appendChild(actions);
+
+            form.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                submitBtn.disabled = true;
+                msg.textContent = "Please wait...";
+                try {
+                    const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/register";
+                    const data = await apiFetch(endpoint, {
+                        method: "POST",
+                        body: JSON.stringify({
+                            username: userInput.value,
+                            password: passInput.value,
+                            captchaToken,
+                            captchaAnswer: captchaInput.value,
+                        }),
+                    });
+                    sessionToken = data.token;
+                    currentUser = data.user;
+                    localStorage.setItem(TOKEN_KEY, sessionToken);
+                    window.location.hash = "#mods";
+                } catch (err) {
+                    msg.textContent = "Error: " + err.message;
+                    submitBtn.disabled = false;
+                    loadCaptcha();
+                }
+            });
+
+            formWrap.appendChild(form);
+        }
+
+        loginTab.addEventListener("click", () => {
+            mode = "login";
+            drawForm();
+        });
+        regTab.addEventListener("click", () => {
+            mode = "register";
+            drawForm();
+        });
+        drawForm();
+    }
+
+    async function renderAdminPanel() {
+        app.textContent = "";
+        app.appendChild(renderBoardBar("admin"));
+
+        if (!isAdmin()) {
+            app.appendChild(el("p", { className: "forum-notice" }, "Access denied."));
+            return;
+        }
+
+        const header = el("div", { className: "board-header" });
+        header.appendChild(el("h1", { id: "forum-title" }, "Admin panel — Users"));
+        app.appendChild(header);
+
+        const status = el("p", { className: "forum-status-msg" }, "Loading users...");
+        app.appendChild(status);
+
+        try {
+            const data = await apiFetch("/api/admin/users");
+            status.remove();
+
+            if (!data.users || data.users.length === 0) {
+                app.appendChild(el("p", { className: "forum-notice" }, "No registered users yet."));
+                return;
+            }
+
+            const list = el("div", { className: "thread-list" });
+            for (const u of data.users) {
+                const row = el("article", { className: "thread-row" });
+                const main = el("div", { className: "thread-row-main" });
+                main.appendChild(el("strong", null, u.username));
+                if (u.banned) main.appendChild(el("span", { className: "thread-tag" }, "BANNED"));
+                main.appendChild(el("span", { className: "thread-meta" }, "joined " + formatDate(u.created_at)));
+                row.appendChild(main);
+
+                const actions = el("div", { className: "forum-actions" });
+                const banBtn = el("button", { type: "button", className: "forum-btn" }, u.banned ? "Unban" : "Ban");
+                banBtn.addEventListener("click", async () => {
+                    await apiFetch("/api/admin/users/" + u.id, {
+                        method: "PATCH",
+                        body: JSON.stringify({ banned: !u.banned }),
+                    });
+                    renderAdminPanel();
+                });
+                const delBtn = el("button", { type: "button", className: "forum-btn" }, "Delete");
+                delBtn.addEventListener("click", async () => {
+                    await apiFetch("/api/admin/users/" + u.id, { method: "DELETE" });
+                    renderAdminPanel();
+                });
+                actions.appendChild(banBtn);
+                actions.appendChild(delBtn);
+                row.appendChild(actions);
+                list.appendChild(row);
+            }
+            app.appendChild(list);
+        } catch (err) {
+            status.textContent = "Error: " + err.message;
+        }
     }
 
     async function renderBoard(boardId) {
@@ -163,7 +332,7 @@
         titleWrap.appendChild(el("p", { className: "board-desc" }, board.desc));
         header.appendChild(titleWrap);
 
-        const canCreate = board.id !== "information" || adminVerified;
+        const canCreate = currentUser && (board.id !== "information" || isAdmin());
         if (canCreate) {
             const toggleBtn = el(
                 "button",
@@ -175,16 +344,13 @@
                 renderBoard(board.id);
             });
             header.appendChild(toggleBtn);
+        } else if (!currentUser && board.id !== "information") {
+            header.appendChild(el("a", { href: "#auth", className: "forum-btn" }, "Log in to post"));
         }
         app.appendChild(header);
 
         if (canCreate && showNewThreadForm) {
             app.appendChild(buildNewThreadForm(board.id));
-        }
-
-        if (!API) {
-            app.appendChild(el("p", { className: "forum-notice" }, "Forum API is not configured."));
-            return;
         }
 
         const status = el("p", { className: "forum-status-msg" }, "Loading threads...");
@@ -224,7 +390,7 @@
 
     function buildNewThreadForm(boardId) {
         const form = el("form", { className: "forum-form" });
-        form.appendChild(el("h2", null, "Create anonymous thread"));
+        form.appendChild(el("h2", null, "Create thread as " + currentUser.username));
 
         const titleWrap = el("div", { className: "forum-field" });
         titleWrap.appendChild(el("label", { for: "new-thread-title" }, "Title"));
@@ -237,18 +403,6 @@
         });
         titleWrap.appendChild(titleInput);
         form.appendChild(titleWrap);
-
-        const authorWrap = el("div", { className: "forum-field" });
-        authorWrap.appendChild(el("label", { for: "new-thread-author" }, "Name (optional, default: Anonymous)"));
-        const authorInput = el("input", {
-            id: "new-thread-author",
-            className: "forum-input",
-            type: "text",
-            maxlength: "32",
-            placeholder: "Anonymous",
-        });
-        authorWrap.appendChild(authorInput);
-        form.appendChild(authorWrap);
 
         const bodyWrap = el("div", { className: "forum-field" });
         bodyWrap.appendChild(el("label", { for: "new-thread-body" }, "Message (use > at start of line to quote)"));
@@ -278,7 +432,6 @@
                     body: JSON.stringify({
                         board: boardId,
                         title: titleInput.value,
-                        author: authorInput.value,
                         body: bodyInput.value,
                     }),
                 });
@@ -340,7 +493,7 @@
             opBox.appendChild(opHead);
             opBox.appendChild(renderFormattedBody(t.body));
 
-            if (adminVerified) {
+            if (isAdmin()) {
                 const modActions = el("div", { className: "mod-actions" });
                 const pinBtn = el("button", { type: "button", className: "forum-btn" }, t.pinned ? "Unpin" : "Pin");
                 pinBtn.addEventListener("click", async () => {
@@ -383,7 +536,7 @@
                 box.appendChild(head);
                 box.appendChild(renderFormattedBody(p.body));
 
-                if (adminVerified) {
+                if (isAdmin()) {
                     const modActions = el("div", { className: "mod-actions" });
                     const delPost = el("button", { type: "button", className: "forum-btn" }, "Delete post");
                     delPost.addEventListener("click", async () => {
@@ -397,7 +550,13 @@
             }
             app.appendChild(postsWrap);
 
-            if (!t.locked || adminVerified) {
+            if (!currentUser) {
+                const notice = el("p", { className: "forum-notice" });
+                notice.appendChild(document.createTextNode("Guests can only read. "));
+                notice.appendChild(el("a", { href: "#auth" }, "Log in or register"));
+                notice.appendChild(document.createTextNode(" to reply."));
+                app.appendChild(notice);
+            } else if (!t.locked || isAdmin()) {
                 const replyForm = buildReplyForm(t.id);
                 replyTextarea = replyForm.querySelector("textarea");
                 app.appendChild(replyForm);
@@ -411,19 +570,7 @@
 
     function buildReplyForm(threadId) {
         const form = el("form", { className: "forum-form" });
-        form.appendChild(el("h2", null, "Reply anonymously"));
-
-        const authorWrap = el("div", { className: "forum-field" });
-        authorWrap.appendChild(el("label", { for: "reply-author" }, "Name (optional, default: Anonymous)"));
-        const authorInput = el("input", {
-            id: "reply-author",
-            className: "forum-input",
-            type: "text",
-            maxlength: "32",
-            placeholder: "Anonymous",
-        });
-        authorWrap.appendChild(authorInput);
-        form.appendChild(authorWrap);
+        form.appendChild(el("h2", null, "Reply as " + currentUser.username));
 
         const bodyWrap = el("div", { className: "forum-field" });
         bodyWrap.appendChild(el("label", { for: "reply-body" }, "Message (click any #ID above to quote)"));
@@ -450,10 +597,7 @@
             try {
                 await apiFetch("/api/threads/" + threadId + "/posts", {
                     method: "POST",
-                    body: JSON.stringify({
-                        author: authorInput.value,
-                        body: bodyInput.value,
-                    }),
+                    body: JSON.stringify({ body: bodyInput.value }),
                 });
                 renderThread(threadId);
             } catch (err) {
@@ -468,11 +612,12 @@
     function route() {
         const state = parseHash();
         showNewThreadForm = false;
-        if (state.mode === "mod") renderModPanel();
+        if (state.mode === "auth") renderAuthPage();
+        else if (state.mode === "admin") renderAdminPanel();
         else if (state.mode === "thread") renderThread(state.id);
         else renderBoard(state.board);
     }
 
     window.addEventListener("hashchange", route);
-    route();
+    initSession().then(route);
 })();
