@@ -6,7 +6,7 @@ const POST_COOLDOWN_MS = 10000;
 const CAPTCHA_TTL_MS = 10 * 60 * 1000;
 
 const rateMap = new Map();
-const isolateSalt = crypto.randomUUID();
+let isolateSalt = null;
 
 function corsHeaders(env, request) {
     const origin = request.headers.get("Origin") || "";
@@ -128,6 +128,7 @@ async function getSession(request, env) {
 }
 
 async function checkRateLimit(request) {
+    if (!isolateSalt) isolateSalt = crypto.randomUUID();
     const ip = request.headers.get("CF-Connecting-IP") || "unknown";
     const data = new TextEncoder().encode(ip + ":" + isolateSalt);
     const hashBuf = await crypto.subtle.digest("SHA-256", data);
