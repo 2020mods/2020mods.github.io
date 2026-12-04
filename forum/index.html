@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#000000">
-    <meta name="description" content="2020mods forum section (planned).">
+    <meta name="description" content="Anonymous forum for 2020mods.">
     <title>Forum — 2020mods</title>
     <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="forum.css?v=2">
+    <link rel="stylesheet" href="forum.css?v=3">
 </head>
 <body>
     <div class="site-shell">
@@ -20,27 +20,11 @@
             </nav>
         </header>
 
-        <main class="page-content">
+        <main class="page-content page-content--wide">
             <section class="content-card" aria-labelledby="forum-title">
-                <div class="forum-header-block">
-                    <p class="card-description">Forum</p>
+                <div id="forum-app">
                     <h1 id="forum-title">2020mods forum</h1>
-                    <p class="forum-status">Status: planned. Posting and accounts are not enabled yet.</p>
-                </div>
-
-                <div class="forum-board-list">
-                    <article class="forum-board">
-                        <h2>Information</h2>
-                        <p>Rules, announcements, and site updates.</p>
-                    </article>
-                    <article class="forum-board">
-                        <h2>Mods &amp; Projects</h2>
-                        <p>Discussion, bug reports, ideas, and feedback.</p>
-                    </article>
-                    <article class="forum-board">
-                        <h2>Off-topic</h2>
-                        <p>General discussion.</p>
-                    </article>
+                    <p class="forum-status-msg">Enable JavaScript to load and post anonymous forum threads.</p>
                 </div>
             </section>
         </main>
@@ -60,5 +44,7 @@
             </div>
         </footer>
     </div>
+    <script src="config.js?v=1"></script>
+    <script src="forum.js?v=1"></script>
 </body>
 </html>
