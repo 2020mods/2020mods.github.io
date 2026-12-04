@@ -185,45 +185,45 @@
             passField.appendChild(passInput);
             form.appendChild(passField);
 
-            const captchaField = el("div", { className: "forum-field" });
-            const captchaLabel = el("label", { for: "auth-captcha" }, "Captcha: loading...");
-            const captchaInput = el("input", {
-                id: "auth-captcha",
-                className: "forum-input",
-                type: "text",
-                inputmode: "numeric",
-                required: "required",
-            });
-            captchaField.appendChild(captchaLabel);
-            captchaField.appendChild(captchaInput);
-            form.appendChild(captchaField);
+            const turnstileWrap = el("div", { className: "forum-field" });
+            form.appendChild(turnstileWrap);
 
-            let captchaToken = "";
-            async function loadCaptcha() {
-                captchaLabel.textContent = "Captcha: loading...";
-                captchaInput.value = "";
-                try {
-                    const c = await apiFetch("/api/captcha");
-                    captchaToken = c.token;
-                    captchaLabel.textContent = "Captcha: " + c.question;
-                } catch {
-                    captchaLabel.textContent = "Captcha failed to load";
+            let turnstileToken = "";
+            let turnstileWidgetId = null;
+            const siteKey = (window.TURNSTILE_SITE_KEY || "").trim();
+
+            function mountTurnstile() {
+                if (!siteKey) return;
+                if (window.turnstile && typeof window.turnstile.render === "function") {
+                    turnstileWidgetId = window.turnstile.render(turnstileWrap, {
+                        sitekey: siteKey,
+                        theme: "dark",
+                        callback: (token) => {
+                            turnstileToken = token;
+                        },
+                        "expired-callback": () => {
+                            turnstileToken = "";
+                        },
+                    });
+                } else {
+                    setTimeout(mountTurnstile, 250);
                 }
             }
-            loadCaptcha();
+            mountTurnstile();
 
             const actions = el("div", { className: "forum-actions" });
             const submitBtn = el("button", { type: "submit", className: "forum-btn" }, mode === "login" ? "Log in" : "Register");
-            const refreshBtn = el("button", { type: "button", className: "forum-btn" }, "New captcha");
             const msg = el("span", { className: "forum-status-msg" }, "");
-            refreshBtn.addEventListener("click", loadCaptcha);
             actions.appendChild(submitBtn);
-            actions.appendChild(refreshBtn);
             actions.appendChild(msg);
             form.appendChild(actions);
 
             form.addEventListener("submit", async (e) => {
                 e.preventDefault();
+                if (siteKey && !turnstileToken) {
+                    msg.textContent = "Please complete the captcha.";
+                    return;
+                }
                 submitBtn.disabled = true;
                 msg.textContent = "Please wait...";
                 try {
@@ -233,8 +233,7 @@
                         body: JSON.stringify({
                             username: userInput.value,
                             password: passInput.value,
-                            captchaToken,
-                            captchaAnswer: captchaInput.value,
+                            turnstileToken,
                         }),
                     });
                     sessionToken = data.token;
@@ -244,7 +243,10 @@
                 } catch (err) {
                     msg.textContent = "Error: " + err.message;
                     submitBtn.disabled = false;
-                    loadCaptcha();
+                    turnstileToken = "";
+                    if (window.turnstile && turnstileWidgetId !== null) {
+                        window.turnstile.reset(turnstileWidgetId);
+                    }
                 }
             });
 
