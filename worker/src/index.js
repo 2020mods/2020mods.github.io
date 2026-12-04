@@ -6,7 +6,8 @@ const MAX_BODY = 4000;
 const MAX_REASON = 300;
 const MAX_BIO = 300;
 const MAX_URL = 500;
-const POST_COOLDOWN_MS = 10000;
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX_POSTS = 7;
 
 const rateMap = new Map();
 let isolateSalt = null;
@@ -196,14 +197,16 @@ async function checkRateLimit(request) {
     const hashBuf = await crypto.subtle.digest("SHA-256", data);
     const key = toHex(hashBuf).slice(0, 16);
     const now = Date.now();
-    const last = rateMap.get(key) || 0;
-    if (now - last < POST_COOLDOWN_MS) {
-        return Math.ceil((POST_COOLDOWN_MS - (now - last)) / 1000);
+    const list = (rateMap.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
+    if (list.length >= RATE_MAX_POSTS) {
+        rateMap.set(key, list);
+        return Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - list[0])) / 1000));
     }
-    rateMap.set(key, now);
+    list.push(now);
+    rateMap.set(key, list);
     if (rateMap.size > 1000) {
-        for (const [k, t] of rateMap.entries()) {
-            if (now - t > POST_COOLDOWN_MS * 2) rateMap.delete(k);
+        for (const [k, times] of rateMap.entries()) {
+            if (!times.length || now - times[times.length - 1] > RATE_WINDOW_MS) rateMap.delete(k);
         }
     }
     return 0;
@@ -471,6 +474,12 @@ export default {
                 const targetName = wallMatch[1];
                 if (session.username.toLowerCase() !== targetName.toLowerCase()) {
                     return json({ error: "You can only post on your own profile page" }, 403, env, request);
+                }
+                if (session.role === "user") {
+                    const waitSec = await checkRateLimit(request);
+                    if (waitSec > 0) {
+                        return json({ error: `Anti-spam: max 7 posts per minute. Wait ${waitSec}s` }, 429, env, request);
+                    }
                 }
                 const payload = await request.json().catch(() => ({}));
                 const body = cleanText(payload.body, MAX_BODY);
