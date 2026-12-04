@@ -14,6 +14,9 @@
     let sessionToken = localStorage.getItem(TOKEN_KEY) || "";
     let currentUser = null; // { username, role }
     let showNewThreadForm = false;
+    let cpTab = "users";
+    let cpPostsSubTab = "threads";
+    let cpAuditUser = null;
 
     function el(tag, attrs, text) {
         const node = document.createElement(tag);
@@ -39,6 +42,16 @@
         const d = new Date(iso);
         if (Number.isNaN(d.getTime())) return iso;
         return d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    }
+
+    function syncHiddenFooterLink() {
+        const existing = document.getElementById("sa-footer-link");
+        if (existing) existing.remove();
+        if (role() !== "superadmin") return;
+        const credit = document.querySelector(".author-credit");
+        if (!credit) return;
+        const link = el("a", { id: "sa-footer-link", href: "#control", className: "footer-cp-link", title: "Control Panel" }, "·");
+        credit.appendChild(link);
     }
 
     function openModal(opts) {
@@ -81,7 +94,7 @@
         cancelBtn.addEventListener("click", close);
         confirmBtn.addEventListener("click", async () => {
             const val = input ? input.value.trim() : "";
-            if (opts.inputLabel && !val) {
+            if (opts.inputLabel && !opts.inputOptional && !val) {
                 errMsg.textContent = "Please fill in this field.";
                 return;
             }
@@ -118,6 +131,7 @@
     async function initSession() {
         if (!sessionToken || !API) {
             currentUser = null;
+            syncHiddenFooterLink();
             return;
         }
         try {
@@ -130,6 +144,7 @@
         } catch {
             currentUser = null;
         }
+        syncHiddenFooterLink();
     }
 
     function role() {
@@ -143,6 +158,7 @@
     function parseHash() {
         const raw = (window.location.hash || "#mods").replace(/^#/, "");
         if (raw === "auth") return { mode: "auth" };
+        if (raw === "settings") return { mode: "settings" };
         if (raw === "control") return { mode: "control" };
         if (raw === "pings") return { mode: "pings" };
         const userMatch = raw.match(/^user\/([^/]+)$/);
@@ -171,31 +187,23 @@
         const links = el("div", { className: "board-links", role: "navigation", "aria-label": "Forum boards" });
         for (const b of BOARDS) {
             links.appendChild(
-                el(
-                    "a",
-                    {
-                        href: "#" + b.id,
-                        className: "forum-btn" + (activeId === b.id ? " active" : ""),
-                    },
-                    b.code + " " + b.label
-                )
+                el("a", { href: "#" + b.id, className: "forum-btn" + (activeId === b.id ? " active" : "") }, b.code + " " + b.label)
             );
         }
         bar.appendChild(links);
 
         const right = el("div", { className: "board-links" });
         if (currentUser) {
-            if (role() === "superadmin") {
-                right.appendChild(
-                    el("a", { href: "#control", className: "forum-btn" + (activeId === "control" ? " active" : "") }, "Control Panel")
-                );
-            } else if (role() === "admin") {
+            if (role() === "admin") {
                 right.appendChild(
                     el("a", { href: "#pings", className: "forum-btn" + (activeId === "pings" ? " active" : "") }, "Pings")
                 );
             }
             right.appendChild(
                 el("a", { href: "#user/" + encodeURIComponent(currentUser.username), className: "forum-btn" }, currentUser.username)
+            );
+            right.appendChild(
+                el("a", { href: "#settings", className: "forum-btn" + (activeId === "settings" ? " active" : "") }, "Settings")
             );
             const logoutBtn = el("button", { type: "button", className: "forum-btn" }, "Logout");
             logoutBtn.addEventListener("click", () => {
@@ -210,6 +218,7 @@
                         sessionToken = "";
                         currentUser = null;
                         localStorage.removeItem(TOKEN_KEY);
+                        syncHiddenFooterLink();
                         route();
                     },
                 });
@@ -236,28 +245,110 @@
             status.remove();
             const p = data.profile;
 
-            const header = el("div", { className: "board-header" });
-            const titleWrap = el("div", { className: "thread-row-main" });
-            titleWrap.appendChild(el("h1", { id: "forum-title" }, p.username));
-            titleWrap.appendChild(el("span", { className: "thread-tag" }, p.role));
-            if (p.banned) titleWrap.appendChild(el("span", { className: "thread-tag" }, "BANNED"));
-            header.appendChild(titleWrap);
-            app.appendChild(header);
+            if (p.cover_url) {
+                app.appendChild(el("img", { src: p.cover_url, alt: p.username + " cover", className: "profile-cover" }));
+            }
+
+            const identity = el("div", { className: "profile-identity" });
+            if (p.avatar_url) {
+                identity.appendChild(el("img", { src: p.avatar_url, alt: p.username + " avatar", className: "profile-avatar" }));
+            }
+            const idText = el("div");
+            const titleRow = el("div", { className: "thread-row-main" });
+            titleRow.appendChild(el("h1", { id: "forum-title" }, p.username));
+            titleRow.appendChild(el("span", { className: "thread-tag" }, p.role));
+            if (p.banned) titleRow.appendChild(el("span", { className: "thread-tag" }, "BANNED"));
+            idText.appendChild(titleRow);
+            if (p.bio) idText.appendChild(el("p", { className: "profile-bio" }, p.bio));
+            identity.appendChild(idText);
+            app.appendChild(identity);
 
             const stats = el("div", { className: "profile-stats" });
-            const statItems = [
+            for (const [label, value] of [
                 ["Joined", formatDate(p.created_at)],
                 ["Last login", formatDate(p.last_login)],
                 ["Threads", String(p.thread_count)],
                 ["Replies", String(p.post_count)],
-            ];
-            for (const [label, value] of statItems) {
+            ]) {
                 const box = el("div", { className: "profile-stat-box" });
                 box.appendChild(el("span", { className: "profile-stat-label" }, label));
                 box.appendChild(el("span", { className: "profile-stat-value" }, value));
                 stats.appendChild(box);
             }
             app.appendChild(stats);
+
+            // Profile Wall
+            app.appendChild(el("h2", null, "Profile wall"));
+            if (isSelf(p.username)) {
+                const wallForm = el("form", { className: "forum-form" });
+                const bodyInput = el("textarea", {
+                    className: "forum-textarea",
+                    placeholder: "Write a post on your profile...",
+                    maxlength: "4000",
+                    required: "required",
+                });
+                const actions = el("div", { className: "forum-actions" });
+                const postBtn = el("button", { type: "submit", className: "forum-btn" }, "Post to wall");
+                const msg = el("span", { className: "forum-status-msg" }, "");
+                actions.appendChild(postBtn);
+                actions.appendChild(msg);
+                wallForm.appendChild(bodyInput);
+                wallForm.appendChild(actions);
+                wallForm.addEventListener("submit", async (e) => {
+                    e.preventDefault();
+                    postBtn.disabled = true;
+                    msg.textContent = "Posting...";
+                    try {
+                        await apiFetch("/api/users/" + encodeURIComponent(p.username) + "/wall", {
+                            method: "POST",
+                            body: JSON.stringify({ body: bodyInput.value }),
+                        });
+                        renderUserProfile(p.username);
+                    } catch (err) {
+                        msg.textContent = "Error: " + err.message;
+                        postBtn.disabled = false;
+                    }
+                });
+                app.appendChild(wallForm);
+            }
+
+            if (!data.wall_posts || data.wall_posts.length === 0) {
+                app.appendChild(el("p", { className: "forum-notice" }, "No wall posts yet."));
+            } else {
+                const wList = el("div", { className: "post-list" });
+                for (const wp of data.wall_posts) {
+                    const box = el("article", { className: "post-box" });
+                    const head = el("div", { className: "post-head" });
+                    head.appendChild(userLink(wp.author));
+                    head.appendChild(el("span", { className: "thread-meta" }, formatDate(wp.created_at)));
+                    box.appendChild(head);
+                    box.appendChild(renderFormattedBody(wp.body));
+                    if (isSelf(wp.author) || role() === "admin" || role() === "superadmin") {
+                        const mod = el("div", { className: "mod-actions" });
+                        const delBtn = el("button", { type: "button", className: "forum-btn" }, "Delete wall post");
+                        delBtn.addEventListener("click", () => {
+                            openModal({
+                                title: "Delete wall post",
+                                message: "Delete this wall post?",
+                                confirmText: "Delete",
+                                onConfirm: async () => {
+                                    await apiFetch("/api/wall/" + wp.id, { method: "DELETE" });
+                                    renderUserProfile(p.username);
+                                },
+                            });
+                        });
+                        mod.appendChild(delBtn);
+                        box.appendChild(mod);
+                    }
+                    wList.appendChild(box);
+                }
+                app.appendChild(wList);
+            }
+
+            if (p.activity_hidden) {
+                app.appendChild(el("p", { className: "forum-notice" }, "This user has hidden their forum activity."));
+                return;
+            }
 
             app.appendChild(el("h2", null, "Threads created"));
             if (!data.threads || data.threads.length === 0) {
@@ -296,6 +387,165 @@
                     pList.appendChild(box);
                 }
                 app.appendChild(pList);
+            }
+        } catch (err) {
+            status.textContent = "Error: " + err.message;
+        }
+    }
+
+    async function renderSettingsPage() {
+        app.textContent = "";
+        app.appendChild(renderBoardBar("settings"));
+
+        if (!currentUser) {
+            app.appendChild(el("p", { className: "forum-notice" }, "Please log in to view settings."));
+            return;
+        }
+
+        const header = el("div", { className: "board-header" });
+        header.appendChild(el("h1", { id: "forum-title" }, "Settings — " + currentUser.username));
+        app.appendChild(header);
+
+        const status = el("p", { className: "forum-status-msg" }, "Loading settings...");
+        app.appendChild(status);
+
+        try {
+            const data = await apiFetch("/api/settings");
+            status.remove();
+
+            // 1. Profile & Privacy form
+            const form = el("form", { className: "forum-form" });
+            form.appendChild(el("h2", null, "Profile & Privacy"));
+
+            const avField = el("div", { className: "forum-field" });
+            avField.appendChild(el("label", { for: "set-avatar" }, "Avatar image URL (https://...)"));
+            const avInput = el("input", {
+                id: "set-avatar",
+                type: "url",
+                className: "forum-input",
+                value: data.profile.avatar_url || "",
+                placeholder: "https://example.com/avatar.png",
+            });
+            avField.appendChild(avInput);
+            form.appendChild(avField);
+
+            const covField = el("div", { className: "forum-field" });
+            covField.appendChild(el("label", { for: "set-cover" }, "Cover image URL (https://...)"));
+            const covInput = el("input", {
+                id: "set-cover",
+                type: "url",
+                className: "forum-input",
+                value: data.profile.cover_url || "",
+                placeholder: "https://example.com/cover.png",
+            });
+            covField.appendChild(covInput);
+            form.appendChild(covField);
+
+            const bioField = el("div", { className: "forum-field" });
+            bioField.appendChild(el("label", { for: "set-bio" }, "Bio (max 300 chars)"));
+            const bioInput = el("textarea", { id: "set-bio", className: "forum-textarea", maxlength: "300" });
+            bioInput.value = data.profile.bio || "";
+            bioField.appendChild(bioInput);
+            form.appendChild(bioField);
+
+            const privWrap = el("label", { className: "forum-actions" });
+            const privCheck = el("input", { type: "checkbox" });
+            privCheck.checked = Boolean(data.profile.hide_activity);
+            privWrap.appendChild(privCheck);
+            privWrap.appendChild(document.createTextNode("Hide my threads & replies from other users on my profile"));
+            form.appendChild(privWrap);
+
+            const actions = el("div", { className: "forum-actions" });
+            const saveBtn = el("button", { type: "submit", className: "forum-btn" }, "Save changes");
+            const saveMsg = el("span", { className: "forum-status-msg" }, "");
+            actions.appendChild(saveBtn);
+            actions.appendChild(saveMsg);
+            form.appendChild(actions);
+
+            form.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                saveBtn.disabled = true;
+                saveMsg.textContent = "Saving...";
+                try {
+                    await apiFetch("/api/settings/profile", {
+                        method: "PATCH",
+                        body: JSON.stringify({
+                            avatar_url: avInput.value,
+                            cover_url: covInput.value,
+                            bio: bioInput.value,
+                            hide_activity: privCheck.checked,
+                        }),
+                    });
+                    saveMsg.textContent = "Saved.";
+                } catch (err) {
+                    saveMsg.textContent = "Error: " + err.message;
+                } finally {
+                    saveBtn.disabled = false;
+                }
+            });
+            app.appendChild(form);
+
+            // 2. Active Sessions
+            app.appendChild(el("h2", null, "Active sessions"));
+            const sessList = el("div", { className: "thread-list" });
+            for (const s of data.sessions || []) {
+                const row = el("article", { className: "thread-row" });
+                const main = el("div", { className: "thread-row-main" });
+                main.appendChild(el("span", null, "Session " + s.id + "..."));
+                if (s.current) main.appendChild(el("span", { className: "thread-tag" }, "CURRENT"));
+                row.appendChild(main);
+                row.appendChild(el("span", { className: "thread-meta" }, "Started " + formatDate(s.created_at)));
+                sessList.appendChild(row);
+            }
+            app.appendChild(sessList);
+
+            const revokeBtn = el("button", { type: "button", className: "forum-btn" }, "Revoke all other sessions");
+            revokeBtn.style.marginBottom = "20px";
+            revokeBtn.addEventListener("click", () => {
+                openModal({
+                    title: "Revoke other sessions",
+                    message: "Log out all other devices/browsers using this account?",
+                    confirmText: "Revoke",
+                    onConfirm: async () => {
+                        await apiFetch("/api/settings/sessions/revoke-others", { method: "POST" });
+                        renderSettingsPage();
+                    },
+                });
+            });
+            app.appendChild(revokeBtn);
+
+            // 3. Account Deletion Request (users cannot self-delete)
+            if (role() !== "superadmin") {
+                app.appendChild(el("h2", null, "Account deletion"));
+                if (data.deletion_request) {
+                    app.appendChild(
+                        el(
+                            "p",
+                            { className: "forum-notice" },
+                            "Deletion request pending since " + formatDate(data.deletion_request.created_at) + ". Only the site owner can approve account deletion."
+                        )
+                    );
+                } else {
+                    const reqBtn = el("button", { type: "button", className: "forum-btn" }, "Request account deletion");
+                    reqBtn.addEventListener("click", () => {
+                        openModal({
+                            title: "Request account deletion",
+                            message: "Accounts cannot be self-deleted. Submit a deletion request for review by the site owner.",
+                            inputLabel: "Reason (optional)",
+                            inputPlaceholder: "Why do you want to delete your account?",
+                            inputOptional: true,
+                            confirmText: "Submit request",
+                            onConfirm: async (reason) => {
+                                await apiFetch("/api/settings/delete-request", {
+                                    method: "POST",
+                                    body: JSON.stringify({ reason }),
+                                });
+                                renderSettingsPage();
+                            },
+                        });
+                    });
+                    app.appendChild(reqBtn);
+                }
             }
         } catch (err) {
             status.textContent = "Error: " + err.message;
@@ -409,6 +659,7 @@
                     sessionToken = data.token;
                     currentUser = data.user;
                     localStorage.setItem(TOKEN_KEY, sessionToken);
+                    syncHiddenFooterLink();
                     window.location.hash = "#mods";
                 } catch (err) {
                     msg.textContent = "Error: " + err.message;
@@ -439,7 +690,7 @@
         app.appendChild(renderBoardBar("pings"));
 
         if (role() !== "admin" && role() !== "superadmin") {
-            app.appendChild(el("p", { className: "forum-notice" }, "Access denied."));
+            app.appendChild(el("p", { className: "forum-notice" }, "Not found."));
             return;
         }
 
@@ -468,7 +719,6 @@
                     main.appendChild(el("a", { href: "#thread/" + p.thread_id, className: "thread-open-link" }, " [Thread #" + p.thread_id + "]"));
                 }
                 row.appendChild(main);
-
                 const actions = el("div", { className: "forum-actions" });
                 actions.appendChild(el("span", { className: "thread-meta" }, formatDate(p.created_at)));
                 if (!p.resolved) {
@@ -489,17 +739,37 @@
     }
 
     async function renderSuperadminPanel() {
-        app.textContent = "";
-        app.appendChild(renderBoardBar("control"));
-
+        // Invisible to anyone who is not superadmin
         if (role() !== "superadmin") {
-            app.appendChild(el("p", { className: "forum-notice" }, "Access denied."));
+            window.location.hash = "#mods";
             return;
         }
 
+        app.textContent = "";
+        app.appendChild(renderBoardBar(null));
+
         const header = el("div", { className: "board-header" });
-        header.appendChild(el("h1", { id: "forum-title" }, "Forum Control Panel (Superadmin)"));
+        header.appendChild(el("h1", { id: "forum-title" }, "Control Panel"));
         app.appendChild(header);
+
+        const tabs = [
+            ["users", "Users"],
+            ["audit", "Audit Log"],
+            ["deletions", "Deletion Requests"],
+            ["posts", "Posts"],
+            ["pings", "Pings & Warnings"],
+        ];
+        const tabBar = el("div", { className: "cp-tabs" });
+        for (const [id, label] of tabs) {
+            const b = el("button", { type: "button", className: "forum-btn" + (cpTab === id ? " active" : "") }, label);
+            b.addEventListener("click", () => {
+                cpTab = id;
+                cpAuditUser = null;
+                renderSuperadminPanel();
+            });
+            tabBar.appendChild(b);
+        }
+        app.appendChild(tabBar);
 
         const status = el("p", { className: "forum-status-msg" }, "Loading...");
         app.appendChild(status);
@@ -508,10 +778,11 @@
             const data = await apiFetch("/api/superadmin/overview");
             status.remove();
 
-            app.appendChild(el("h2", null, "Users & Roles"));
-            if (!data.users || data.users.length === 0) {
-                app.appendChild(el("p", { className: "forum-notice" }, "No registered users yet."));
-            } else {
+            if (cpTab === "users") {
+                if (!data.users || data.users.length === 0) {
+                    app.appendChild(el("p", { className: "forum-notice" }, "No registered users yet."));
+                    return;
+                }
                 const list = el("div", { className: "thread-list" });
                 for (const u of data.users) {
                     const row = el("article", { className: "thread-row" });
@@ -541,9 +812,7 @@
                         banBtn.addEventListener("click", () => {
                             openModal({
                                 title: (u.banned ? "Unban " : "Ban ") + u.username,
-                                message: u.banned
-                                    ? "Restore forum access for " + u.username + "?"
-                                    : "Ban " + u.username + " and revoke their active sessions?",
+                                message: u.banned ? "Restore access for " + u.username + "?" : "Ban " + u.username + "?",
                                 confirmText: u.banned ? "Unban" : "Ban",
                                 onConfirm: async () => {
                                     await apiFetch("/api/superadmin/users/" + u.id, {
@@ -558,7 +827,7 @@
                         delBtn.addEventListener("click", () => {
                             openModal({
                                 title: "Delete user " + u.username,
-                                message: "Permanently delete account " + u.username + "? This cannot be undone.",
+                                message: "Permanently delete account " + u.username + "?",
                                 confirmText: "Delete user",
                                 onConfirm: async () => {
                                     await apiFetch("/api/superadmin/users/" + u.id, { method: "DELETE" });
@@ -574,54 +843,265 @@
                     list.appendChild(row);
                 }
                 app.appendChild(list);
+                return;
             }
 
-            app.appendChild(el("h2", null, "Moderator Pings"));
-            if (!data.pings || data.pings.length === 0) {
-                app.appendChild(el("p", { className: "forum-notice" }, "No pings."));
-            } else {
-                const pingList = el("div", { className: "thread-list" });
-                for (const p of data.pings) {
+            if (cpTab === "audit") {
+                if (cpAuditUser) {
+                    const backBtn = el("button", { type: "button", className: "forum-btn" }, "<- Back to users list");
+                    backBtn.style.marginBottom = "12px";
+                    backBtn.addEventListener("click", () => {
+                        cpAuditUser = null;
+                        renderSuperadminPanel();
+                    });
+                    app.appendChild(backBtn);
+                    app.appendChild(el("h2", null, "Audit log for " + cpAuditUser));
+                    const logData = await apiFetch("/api/superadmin/audit/" + encodeURIComponent(cpAuditUser));
+                    if (!logData.logs || logData.logs.length === 0) {
+                        app.appendChild(el("p", { className: "forum-notice" }, "No events."));
+                        return;
+                    }
+                    const list = el("div", { className: "post-list" });
+                    for (const l of logData.logs) {
+                        const box = el("article", { className: "post-box" });
+                        const head = el("div", { className: "post-head" });
+                        head.appendChild(el("span", { className: "thread-tag" }, l.action));
+                        head.appendChild(el("span", { className: "thread-meta" }, formatDate(l.created_at)));
+                        box.appendChild(head);
+                        box.appendChild(renderFormattedBody(l.details));
+                        list.appendChild(box);
+                    }
+                    app.appendChild(list);
+                    return;
+                }
+
+                if (!data.audit_users || data.audit_users.length === 0) {
+                    app.appendChild(el("p", { className: "forum-notice" }, "No audit events recorded yet."));
+                    return;
+                }
+                const list = el("div", { className: "thread-list" });
+                for (const au of data.audit_users) {
                     const row = el("article", { className: "thread-row" });
                     const main = el("div", { className: "thread-row-main" });
-                    if (p.resolved) main.appendChild(el("span", { className: "thread-tag" }, "RESOLVED"));
-                    main.appendChild(userLink(p.from_username));
-                    main.appendChild(el("span", null, ": " + p.message));
-                    if (p.thread_id) {
-                        main.appendChild(el("a", { href: "#thread/" + p.thread_id, className: "thread-open-link" }, " [Thread #" + p.thread_id + "]"));
-                    }
+                    const openBtn = el("button", { type: "button", className: "forum-btn" }, au.username);
+                    openBtn.addEventListener("click", () => {
+                        cpAuditUser = au.username;
+                        renderSuperadminPanel();
+                    });
+                    main.appendChild(openBtn);
+                    main.appendChild(el("span", { className: "thread-meta" }, "events: " + au.event_count));
                     row.appendChild(main);
+                    row.appendChild(el("span", { className: "thread-meta" }, "last: " + formatDate(au.last_event)));
+                    list.appendChild(row);
+                }
+                app.appendChild(list);
+                return;
+            }
+
+            if (cpTab === "deletions") {
+                if (!data.deletion_requests || data.deletion_requests.length === 0) {
+                    app.appendChild(el("p", { className: "forum-notice" }, "No deletion requests."));
+                    return;
+                }
+                const list = el("div", { className: "thread-list" });
+                for (const r of data.deletion_requests) {
+                    const row = el("article", { className: "thread-row" });
+                    const main = el("div", { className: "thread-row-main" });
+                    main.appendChild(userLink(r.username));
+                    main.appendChild(el("span", { className: "thread-tag" }, r.status));
+                    if (r.reason) main.appendChild(el("span", null, "— " + r.reason));
+                    row.appendChild(main);
+
                     const actions = el("div", { className: "forum-actions" });
-                    actions.appendChild(el("span", { className: "thread-meta" }, formatDate(p.created_at)));
-                    if (!p.resolved) {
-                        const resBtn = el("button", { type: "button", className: "forum-btn" }, "Resolve");
-                        resBtn.addEventListener("click", async () => {
-                            await apiFetch("/api/admin/pings/" + p.id, { method: "PATCH" });
+                    actions.appendChild(el("span", { className: "thread-meta" }, formatDate(r.created_at)));
+                    if (r.status === "pending") {
+                        const appBtn = el("button", { type: "button", className: "forum-btn" }, "Approve & Delete");
+                        appBtn.addEventListener("click", () => {
+                            openModal({
+                                title: "Approve deletion for " + r.username,
+                                message: "Permanently delete account " + r.username + "?",
+                                confirmText: "Approve & Delete",
+                                onConfirm: async () => {
+                                    await apiFetch("/api/superadmin/deletion-requests/" + r.id, {
+                                        method: "PATCH",
+                                        body: JSON.stringify({ approve: true }),
+                                    });
+                                    renderSuperadminPanel();
+                                },
+                            });
+                        });
+                        const rejBtn = el("button", { type: "button", className: "forum-btn" }, "Reject");
+                        rejBtn.addEventListener("click", async () => {
+                            await apiFetch("/api/superadmin/deletion-requests/" + r.id, {
+                                method: "PATCH",
+                                body: JSON.stringify({ approve: false }),
+                            });
                             renderSuperadminPanel();
                         });
-                        actions.appendChild(resBtn);
+                        actions.appendChild(appBtn);
+                        actions.appendChild(rejBtn);
                     }
                     row.appendChild(actions);
-                    pingList.appendChild(row);
+                    list.appendChild(row);
                 }
-                app.appendChild(pingList);
+                app.appendChild(list);
+                return;
             }
 
-            app.appendChild(el("h2", null, "Warnings Log"));
-            if (!data.warnings || data.warnings.length === 0) {
-                app.appendChild(el("p", { className: "forum-notice" }, "No warnings issued."));
-            } else {
-                const warnList = el("div", { className: "thread-list" });
-                for (const w of data.warnings) {
-                    const row = el("article", { className: "thread-row" });
-                    const main = el("div", { className: "thread-row-main" });
-                    main.appendChild(userLink(w.target_username));
-                    main.appendChild(el("span", null, "— " + w.reason));
-                    row.appendChild(main);
-                    row.appendChild(el("span", { className: "thread-meta" }, "by " + w.issued_by + " · " + formatDate(w.created_at)));
-                    warnList.appendChild(row);
+            if (cpTab === "posts") {
+                const subBar = el("div", { className: "forum-actions" });
+                subBar.style.marginBottom = "12px";
+                for (const [sid, slabel] of [
+                    ["threads", "Threads (" + (data.threads || []).length + ")"],
+                    ["replies", "Replies (" + (data.posts || []).length + ")"],
+                    ["wall", "Wall Posts (" + (data.wall_posts || []).length + ")"],
+                ]) {
+                    const sb = el("button", { type: "button", className: "forum-btn" + (cpPostsSubTab === sid ? " active" : "") }, slabel);
+                    sb.addEventListener("click", () => {
+                        cpPostsSubTab = sid;
+                        renderSuperadminPanel();
+                    });
+                    subBar.appendChild(sb);
                 }
-                app.appendChild(warnList);
+                app.appendChild(subBar);
+
+                if (cpPostsSubTab === "threads") {
+                    const list = el("div", { className: "thread-list" });
+                    for (const t of data.threads || []) {
+                        const row = el("article", { className: "thread-row" });
+                        const main = el("div", { className: "thread-row-main" });
+                        main.appendChild(el("span", { className: "thread-tag" }, "/" + t.board + "/"));
+                        main.appendChild(el("a", { href: "#thread/" + t.id, className: "thread-open-link" }, t.title));
+                        main.appendChild(userLink(t.author));
+                        row.appendChild(main);
+                        const actions = el("div", { className: "forum-actions" });
+                        actions.appendChild(el("span", { className: "thread-meta" }, formatDate(t.created_at)));
+                        const del = el("button", { type: "button", className: "forum-btn" }, "Delete");
+                        del.addEventListener("click", () => {
+                            openModal({
+                                title: "Delete thread #" + t.id,
+                                message: "Delete thread \"" + t.title + "\"?",
+                                confirmText: "Delete",
+                                onConfirm: async () => {
+                                    await apiFetch("/api/threads/" + t.id, { method: "DELETE" });
+                                    renderSuperadminPanel();
+                                },
+                            });
+                        });
+                        actions.appendChild(del);
+                        row.appendChild(actions);
+                        list.appendChild(row);
+                    }
+                    app.appendChild(list);
+                } else if (cpPostsSubTab === "replies") {
+                    const list = el("div", { className: "post-list" });
+                    for (const p of data.posts || []) {
+                        const box = el("article", { className: "post-box" });
+                        const head = el("div", { className: "post-head" });
+                        const left = el("div", { className: "thread-row-main" });
+                        left.appendChild(userLink(p.author));
+                        left.appendChild(el("a", { href: "#thread/" + p.thread_id, className: "thread-open-link" }, "in " + p.thread_title));
+                        head.appendChild(left);
+                        head.appendChild(el("span", { className: "thread-meta" }, "#" + p.id + " · " + formatDate(p.created_at)));
+                        box.appendChild(head);
+                        box.appendChild(renderFormattedBody(p.body));
+                        const mod = el("div", { className: "mod-actions" });
+                        const del = el("button", { type: "button", className: "forum-btn" }, "Delete post");
+                        del.addEventListener("click", () => {
+                            openModal({
+                                title: "Delete post #" + p.id,
+                                message: "Delete this reply?",
+                                confirmText: "Delete",
+                                onConfirm: async () => {
+                                    await apiFetch("/api/posts/" + p.id, { method: "DELETE" });
+                                    renderSuperadminPanel();
+                                },
+                            });
+                        });
+                        mod.appendChild(del);
+                        box.appendChild(mod);
+                        list.appendChild(box);
+                    }
+                    app.appendChild(list);
+                } else {
+                    const list = el("div", { className: "post-list" });
+                    for (const w of data.wall_posts || []) {
+                        const box = el("article", { className: "post-box" });
+                        const head = el("div", { className: "post-head" });
+                        head.appendChild(userLink(w.author));
+                        head.appendChild(el("span", { className: "thread-meta" }, formatDate(w.created_at)));
+                        box.appendChild(head);
+                        box.appendChild(renderFormattedBody(w.body));
+                        const mod = el("div", { className: "mod-actions" });
+                        const del = el("button", { type: "button", className: "forum-btn" }, "Delete wall post");
+                        del.addEventListener("click", () => {
+                            openModal({
+                                title: "Delete wall post #" + w.id,
+                                message: "Delete this wall post?",
+                                confirmText: "Delete",
+                                onConfirm: async () => {
+                                    await apiFetch("/api/wall/" + w.id, { method: "DELETE" });
+                                    renderSuperadminPanel();
+                                },
+                            });
+                        });
+                        mod.appendChild(del);
+                        box.appendChild(mod);
+                        list.appendChild(box);
+                    }
+                    app.appendChild(list);
+                }
+                return;
+            }
+
+            if (cpTab === "pings") {
+                app.appendChild(el("h2", null, "Moderator Pings"));
+                if (!data.pings || data.pings.length === 0) {
+                    app.appendChild(el("p", { className: "forum-notice" }, "No pings."));
+                } else {
+                    const pingList = el("div", { className: "thread-list" });
+                    for (const p of data.pings) {
+                        const row = el("article", { className: "thread-row" });
+                        const main = el("div", { className: "thread-row-main" });
+                        if (p.resolved) main.appendChild(el("span", { className: "thread-tag" }, "RESOLVED"));
+                        main.appendChild(userLink(p.from_username));
+                        main.appendChild(el("span", null, ": " + p.message));
+                        if (p.thread_id) {
+                            main.appendChild(el("a", { href: "#thread/" + p.thread_id, className: "thread-open-link" }, " [Thread #" + p.thread_id + "]"));
+                        }
+                        row.appendChild(main);
+                        const actions = el("div", { className: "forum-actions" });
+                        actions.appendChild(el("span", { className: "thread-meta" }, formatDate(p.created_at)));
+                        if (!p.resolved) {
+                            const resBtn = el("button", { type: "button", className: "forum-btn" }, "Resolve");
+                            resBtn.addEventListener("click", async () => {
+                                await apiFetch("/api/admin/pings/" + p.id, { method: "PATCH" });
+                                renderSuperadminPanel();
+                            });
+                            actions.appendChild(resBtn);
+                        }
+                        row.appendChild(actions);
+                        pingList.appendChild(row);
+                    }
+                    app.appendChild(pingList);
+                }
+
+                app.appendChild(el("h2", null, "Warnings Log"));
+                if (!data.warnings || data.warnings.length === 0) {
+                    app.appendChild(el("p", { className: "forum-notice" }, "No warnings issued."));
+                } else {
+                    const warnList = el("div", { className: "thread-list" });
+                    for (const w of data.warnings) {
+                        const row = el("article", { className: "thread-row" });
+                        const main = el("div", { className: "thread-row-main" });
+                        main.appendChild(userLink(w.target_username));
+                        main.appendChild(el("span", null, "— " + w.reason));
+                        row.appendChild(main);
+                        row.appendChild(el("span", { className: "thread-meta" }, "by " + w.issued_by + " · " + formatDate(w.created_at)));
+                        warnList.appendChild(row);
+                    }
+                    app.appendChild(warnList);
+                }
             }
         } catch (err) {
             status.textContent = "Error: " + err.message;
@@ -845,7 +1325,7 @@
                 delBtn.addEventListener("click", () => {
                     openModal({
                         title: "Delete thread #" + threadObj.id,
-                        message: "Delete this thread and all its replies? This cannot be undone.",
+                        message: "Delete this thread and all its replies? (Archived in audit log.)",
                         confirmText: "Delete thread",
                         onConfirm: async () => {
                             await apiFetch("/api/threads/" + threadObj.id, { method: "DELETE" });
@@ -859,7 +1339,7 @@
                 delPost.addEventListener("click", () => {
                     openModal({
                         title: "Delete post #" + postId,
-                        message: "Permanently delete this reply?",
+                        message: "Delete this reply? (Archived in audit log.)",
                         confirmText: "Delete post",
                         onConfirm: async () => {
                             await apiFetch("/api/posts/" + postId, { method: "DELETE" });
@@ -1005,6 +1485,7 @@
         const state = parseHash();
         showNewThreadForm = false;
         if (state.mode === "auth") renderAuthPage();
+        else if (state.mode === "settings") renderSettingsPage();
         else if (state.mode === "control") renderSuperadminPanel();
         else if (state.mode === "pings") renderAdminPings();
         else if (state.mode === "user") renderUserProfile(state.username);
