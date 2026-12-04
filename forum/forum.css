@@ -275,6 +275,82 @@
     border-top: 1px solid var(--border);
 }
 
+.user-link {
+    color: var(--text);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.user-link:hover,
+.user-link:focus-visible {
+    background-color: var(--accent);
+    color: var(--accent-text);
+    text-decoration: none;
+}
+
+.profile-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
+.profile-stat-box {
+    background-color: var(--bg);
+    border: 1px solid var(--border);
+    padding: 10px 12px;
+}
+
+.profile-stat-label {
+    display: block;
+    color: var(--muted);
+    font-size: 13px;
+    margin-bottom: 4px;
+}
+
+.profile-stat-value {
+    display: block;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.forum-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background-color: #0b0c0e;
+}
+
+.forum-modal {
+    width: 100%;
+    max-width: 440px;
+    background-color: var(--surface);
+    border: 1px solid var(--border-strong);
+    padding: 16px;
+}
+
+.forum-modal h2 {
+    margin: 0 0 8px;
+    font-size: 20px;
+    font-weight: 700;
+}
+
+.forum-modal p {
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1.45;
+}
+
+.forum-modal .forum-input {
+    margin-bottom: 12px;
+}
+
 @media (min-width: 680px) {
     .board-header h1 {
         font-size: 26px;
