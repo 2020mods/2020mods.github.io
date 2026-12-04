@@ -1,35 +1,46 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>About</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#000000">
+    <meta name="description" content="About 2020mods and the people behind its projects.">
+    <title>About — 2020mods</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="styleabout.css">
 </head>
 <body>
+    <div class="site-shell">
+        <header class="site-header">
+            <nav class="site-nav" aria-label="Main navigation">
+                <a class="nav-item" href="index.html">mods</a>
+                <a class="nav-item active" href="about.html" aria-current="page">about</a>
+                <a class="nav-item" href="deadmods.html">dead mods</a>
+            </nav>
+        </header>
 
-    <div class="site-wrapper">
-        <div class="sidebar">
-            <div class="sidebar-nav">
-                <a href="index.html" class="nav-item">mods</a>
-                <a href="about.html" class="nav-item active">about</a>
-                <a href="deadmods.html" class="nav-item">dead mods</a>
-            </div>
-            <div class="sidebar-footer">
-                by rap_god20<br>
-            </div>
-        </div>
+        <main class="page-content">
+            <section class="content-card about-card" aria-labelledby="page-title">
+                <p class="card-description">About this site</p>
+                <h1 id="page-title">2020mods</h1>
+                <p class="about-copy">An independent modding group of two. This site collects our active projects and keeps an archive of mods that are no longer in development.</p>
+            </section>
+        </main>
 
-        <div class="main-content">
-            <h1>About 2020mods</h1>
-            <p class="description-text">1 1 1 1 1 1 1 1 1</p>
-
-            <div class="card">
-                <h2>12 12</h2>
-                <p>13 13</p>
+        <footer class="site-footer">
+            <div class="footer-top">
+                <span>2020mods* group, an independent modding group of two</span>
+                <small>*the name is subject to change</small>
             </div>
-        </div>
+            <div class="footer-bottom">
+                <nav class="social-links" aria-label="Social links">
+                    <a href="https://twitter.com/" target="_blank" rel="noopener noreferrer">twitter</a>
+                    <a href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer">youtube</a>
+                    <span>discord (coming soon)</span>
+                </nav>
+                <span class="author-credit">by rap_god20</span>
+            </div>
+        </footer>
     </div>
-
 </body>
 </html>
