@@ -1,0 +1,57 @@
+@import url("../style.css");
+
+.forum-header-block {
+    margin-bottom: 16px;
+}
+
+.forum-header-block h1 {
+    margin: 0 0 8px;
+    font-size: 26px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.forum-status {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.5;
+}
+
+.forum-board-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.forum-board {
+    border: 1px solid #ffffff;
+    padding: 12px;
+}
+
+.forum-board h2 {
+    margin: 0 0 6px;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.forum-board p {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.45;
+}
+
+@media (min-width: 680px) {
+    .forum-header-block h1 {
+        font-size: 30px;
+    }
+
+    .forum-status,
+    .forum-board p {
+        font-size: 18px;
+    }
+
+    .forum-board h2 {
+        font-size: 21px;
+    }
+}
