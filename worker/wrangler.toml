@@ -1,0 +1,16 @@
+name = "2020mods-forum-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://2020mods.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "2020mods-forum"
+database_id = "2984411b-4e9d-4eef-a82e-d450a95fc7b2"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "2020mods-forum"
+database_id = "2984411b-4e9d-4eef-a82e-d450a95fc7b2"

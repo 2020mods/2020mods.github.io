@@ -1,57 +1,230 @@
 @import url("../style.css?v=2");
 
-.forum-header-block {
+.forum-top-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
     margin-bottom: 16px;
 }
 
-.forum-header-block h1 {
-    margin: 0 0 8px;
+.forum-top-bar h1 {
+    margin: 0;
     font-size: 26px;
     font-weight: 700;
     line-height: 1.25;
 }
 
-.forum-status {
-    margin: 0;
-    font-size: 16px;
-    line-height: 1.5;
+.forum-boards-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 16px;
 }
 
-.forum-board-list {
-    display: grid;
-    gap: 12px;
-    margin-top: 16px;
-}
-
-.forum-board {
+.forum-btn {
+    display: inline-block;
+    padding: 5px 12px;
     border: 1px solid #ffffff;
-    padding: 12px;
-}
-
-.forum-board h2 {
-    margin: 0 0 6px;
-    font-size: 19px;
-    font-weight: 700;
+    background-color: #000000;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 16px;
     line-height: 1.25;
+    cursor: pointer;
 }
 
-.forum-board p {
-    margin: 0;
+.forum-btn:hover,
+.forum-btn:focus-visible,
+.forum-btn.active {
+    background-color: #ffffff;
+    color: #000000;
+}
+
+.forum-btn.active {
+    font-weight: 700;
+}
+
+.forum-btn:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+}
+
+.forum-status-msg {
+    margin: 0 0 14px;
     font-size: 16px;
     line-height: 1.45;
 }
 
+.thread-list {
+    display: grid;
+    gap: 10px;
+    margin-bottom: 20px;
+}
+
+.thread-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border: 1px solid #ffffff;
+    padding: 10px 12px;
+}
+
+.thread-row-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.thread-open-btn {
+    padding: 0;
+    border: 0;
+    background: #000000;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: inherit;
+    font-weight: inherit;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+.thread-open-btn:hover,
+.thread-open-btn:focus-visible {
+    background-color: #ffffff;
+    color: #000000;
+    text-decoration: none;
+}
+
+.thread-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    font-size: 14px;
+    line-height: 1.35;
+}
+
+.post-list {
+    display: grid;
+    gap: 12px;
+    margin: 16px 0 20px;
+}
+
+.post-box {
+    border: 1px solid #ffffff;
+    padding: 12px;
+}
+
+.post-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #ffffff;
+    font-size: 14px;
+}
+
+.post-body {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.forum-form {
+    display: grid;
+    gap: 10px;
+    border: 1px solid #ffffff;
+    padding: 12px;
+}
+
+.forum-form h2 {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 700;
+}
+
+.forum-field {
+    display: grid;
+    gap: 4px;
+}
+
+.forum-field label {
+    font-size: 14px;
+}
+
+.forum-input,
+.forum-textarea {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #ffffff;
+    background-color: #000000;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 16px;
+    line-height: 1.4;
+}
+
+.forum-textarea {
+    min-height: 100px;
+    resize: vertical;
+}
+
+.forum-input:focus-visible,
+.forum-textarea:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+}
+
+.forum-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.admin-bar {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid #ffffff;
+}
+
+.admin-bar summary {
+    cursor: pointer;
+    font-size: 14px;
+}
+
+.admin-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.admin-controls .forum-input {
+    max-width: 280px;
+}
+
 @media (min-width: 680px) {
-    .forum-header-block h1 {
+    .forum-top-bar h1 {
         font-size: 30px;
     }
 
-    .forum-status,
-    .forum-board p {
-        font-size: 18px;
+    .thread-row {
+        flex-direction: row;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
     }
 
-    .forum-board h2 {
-        font-size: 21px;
+    .thread-meta {
+        justify-content: flex-end;
+        white-space: nowrap;
     }
 }
