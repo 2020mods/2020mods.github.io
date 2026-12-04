@@ -4,6 +4,8 @@ const MAX_TITLE = 120;
 const MAX_USERNAME = 24;
 const MAX_BODY = 4000;
 const MAX_REASON = 300;
+const MAX_BIO = 300;
+const MAX_URL = 500;
 const POST_COOLDOWN_MS = 10000;
 
 const rateMap = new Map();
@@ -39,6 +41,18 @@ function cleanText(value, maxLen) {
     return value.trim().slice(0, maxLen);
 }
 
+function cleanHttpsUrl(value) {
+    const s = cleanText(value, MAX_URL);
+    if (!s) return "";
+    try {
+        const u = new URL(s);
+        if (u.protocol !== "https:") return null;
+        return u.toString();
+    } catch {
+        return null;
+    }
+}
+
 function constantTimeEqual(a, b) {
     if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
     let diff = 0;
@@ -58,6 +72,20 @@ function randomHex(bytes) {
     const arr = new Uint8Array(bytes);
     crypto.getRandomValues(arr);
     return toHex(arr);
+}
+
+function isSuperadminUsername(username, env) {
+    return Boolean(env.ADMIN_USERNAME && username && username.toLowerCase() === env.ADMIN_USERNAME.toLowerCase());
+}
+
+async function logAudit(env, username, action, details) {
+    try {
+        await env.DB.prepare("INSERT INTO audit_logs (username, action, details) VALUES (?, ?, ?)")
+            .bind(username, action, String(details || "").slice(0, 4000))
+            .run();
+    } catch {
+        // Never break main request if audit table is not yet created
+    }
 }
 
 async function hashPassword(password, salt) {
@@ -90,9 +118,9 @@ async function getSession(request, env) {
     if (!auth.startsWith("Bearer ")) return null;
     const token = auth.slice(7).trim();
     if (!token) return null;
-    const session = await env.DB.prepare(
-        "SELECT token, username, role FROM sessions WHERE token = ?"
-    ).bind(token).first();
+    const session = await env.DB.prepare("SELECT token, username, role FROM sessions WHERE token = ?")
+        .bind(token)
+        .first();
     if (!session) return null;
     if (session.role !== "superadmin") {
         const user = await env.DB.prepare("SELECT role, banned FROM users WHERE username = ?")
@@ -161,7 +189,7 @@ export default {
                 if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) {
                     return json({ error: "Username must be 3-24 chars (letters, digits, _ or -)" }, 400, env, request);
                 }
-                if (env.ADMIN_USERNAME && username.toLowerCase() === env.ADMIN_USERNAME.toLowerCase()) {
+                if (isSuperadminUsername(username, env)) {
                     return json({ error: "Username is reserved" }, 409, env, request);
                 }
                 if (password.length < 6 || password.length > 128) {
@@ -180,9 +208,10 @@ export default {
                 ).bind(username, hash, salt).run();
 
                 const token = randomHex(32);
-                await env.DB.prepare(
-                    "INSERT INTO sessions (token, username, role) VALUES (?, ?, 'user')"
-                ).bind(token, username).run();
+                await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, 'user')")
+                    .bind(token, username)
+                    .run();
+                await logAudit(env, username, "register", "Account created");
 
                 return json({ token, user: { username, role: "user" } }, 201, env, request);
             }
@@ -204,9 +233,9 @@ export default {
                 const adminUserOk = !env.ADMIN_USERNAME || constantTimeEqual(username, env.ADMIN_USERNAME);
                 if (adminSecret && adminUserOk && constantTimeEqual(password, adminSecret + username + adminSecret)) {
                     const token = randomHex(32);
-                    await env.DB.prepare(
-                        "INSERT INTO sessions (token, username, role) VALUES (?, ?, 'superadmin')"
-                    ).bind(token, username).run();
+                    await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, 'superadmin')")
+                        .bind(token, username)
+                        .run();
                     return json({ token, user: { username, role: "superadmin" } }, 200, env, request);
                 }
 
@@ -224,28 +253,30 @@ export default {
                     return json({ error: "Invalid username or password" }, 401, env, request);
                 }
                 const token = randomHex(32);
-                await env.DB.prepare(
-                    "INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)"
-                ).bind(token, user.username, user.role).run();
+                await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)")
+                    .bind(token, user.username, user.role)
+                    .run();
                 return json({ token, user: { username: user.username, role: user.role } }, 200, env, request);
             }
 
-            // GET /api/users/:username (public user profile)
+            // GET /api/users/:username (public profile + wall posts)
             const profileMatch = path.match(/^\/api\/users\/([a-zA-Z0-9_-]{1,32})$/);
             if (request.method === "GET" && profileMatch) {
+                const viewer = await getSession(request, env);
                 const uname = profileMatch[1];
                 const user = await env.DB.prepare(
                     "SELECT username, role, banned, created_at FROM users WHERE lower(username) = lower(?)"
                 ).bind(uname).first();
-
-                const isSuperadminProfile =
-                    !user && env.ADMIN_USERNAME && uname.toLowerCase() === env.ADMIN_USERNAME.toLowerCase();
-
-                if (!user && !isSuperadminProfile) {
+                const isSuper = !user && isSuperadminUsername(uname, env);
+                if (!user && !isSuper) {
                     return json({ error: "User not found" }, 404, env, request);
                 }
-
                 const canonicalName = user ? user.username : env.ADMIN_USERNAME;
+                const prof =
+                    (await env.DB.prepare(
+                        "SELECT avatar_url, cover_url, bio, hide_activity FROM user_profiles WHERE lower(username) = lower(?)"
+                    ).bind(canonicalName).first()) || { avatar_url: "", cover_url: "", bio: "", hide_activity: 0 };
+
                 const lastSession = await env.DB.prepare(
                     "SELECT created_at FROM sessions WHERE lower(username) = lower(?) ORDER BY created_at DESC LIMIT 1"
                 ).bind(canonicalName).first();
@@ -253,22 +284,39 @@ export default {
                 const threadCountRow = await env.DB.prepare(
                     "SELECT COUNT(*) AS cnt FROM threads WHERE lower(author) = lower(?)"
                 ).bind(canonicalName).first();
-
                 const postCountRow = await env.DB.prepare(
                     "SELECT COUNT(*) AS cnt FROM posts WHERE lower(author) = lower(?)"
                 ).bind(canonicalName).first();
 
-                const { results: threads } = await env.DB.prepare(
-                    "SELECT id, board, title, created_at FROM threads WHERE lower(author) = lower(?) ORDER BY id DESC LIMIT 30"
-                ).bind(canonicalName).all();
+                const canSeeActivity =
+                    !prof.hide_activity ||
+                    (viewer &&
+                        (viewer.role === "superadmin" ||
+                            viewer.username.toLowerCase() === canonicalName.toLowerCase()));
 
-                const { results: posts } = await env.DB.prepare(
-                    `SELECT p.id, p.thread_id, p.body, p.created_at, t.title AS thread_title, t.author AS thread_author
-                     FROM posts p
-                     JOIN threads t ON t.id = p.thread_id
-                     WHERE lower(p.author) = lower(?)
-                     ORDER BY p.id DESC
-                     LIMIT 30`
+                const threads = canSeeActivity
+                    ? (
+                          await env.DB.prepare(
+                              "SELECT id, board, title, created_at FROM threads WHERE lower(author) = lower(?) ORDER BY id DESC LIMIT 30"
+                          ).bind(canonicalName).all()
+                      ).results
+                    : [];
+
+                const posts = canSeeActivity
+                    ? (
+                          await env.DB.prepare(
+                              `SELECT p.id, p.thread_id, p.body, p.created_at, t.title AS thread_title, t.author AS thread_author
+                               FROM posts p
+                               JOIN threads t ON t.id = p.thread_id
+                               WHERE lower(p.author) = lower(?)
+                               ORDER BY p.id DESC
+                               LIMIT 30`
+                          ).bind(canonicalName).all()
+                      ).results
+                    : [];
+
+                const { results: wallPosts } = await env.DB.prepare(
+                    "SELECT id, author, body, created_at FROM wall_posts WHERE lower(profile_username) = lower(?) ORDER BY id DESC LIMIT 30"
                 ).bind(canonicalName).all();
 
                 return json(
@@ -281,14 +329,177 @@ export default {
                             last_login: lastSession ? lastSession.created_at : null,
                             thread_count: threadCountRow ? threadCountRow.cnt : 0,
                             post_count: postCountRow ? postCountRow.cnt : 0,
+                            avatar_url: prof.avatar_url || "",
+                            cover_url: prof.cover_url || "",
+                            bio: prof.bio || "",
+                            hide_activity: Boolean(prof.hide_activity),
+                            activity_hidden: !canSeeActivity,
                         },
                         threads,
                         posts,
+                        wall_posts: wallPosts,
                     },
                     200,
                     env,
                     request
                 );
+            }
+
+            // POST /api/users/:username/wall (post on your own profile page)
+            const wallMatch = path.match(/^\/api\/users\/([a-zA-Z0-9_-]{1,32})\/wall$/);
+            if (request.method === "POST" && wallMatch) {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                const targetName = wallMatch[1];
+                if (session.username.toLowerCase() !== targetName.toLowerCase()) {
+                    return json({ error: "You can only post on your own profile page" }, 403, env, request);
+                }
+                const payload = await request.json().catch(() => ({}));
+                const body = cleanText(payload.body, MAX_BODY);
+                if (!body) return json({ error: "Message is required" }, 400, env, request);
+                const result = await env.DB.prepare(
+                    "INSERT INTO wall_posts (profile_username, author, body) VALUES (?, ?, ?)"
+                ).bind(session.username, session.username, body).run();
+                await logAudit(env, session.username, "wall_post_create", `Wall post #${result.meta.last_row_id}: ${body}`);
+                return json({ id: result.meta.last_row_id }, 201, env, request);
+            }
+
+            // DELETE /api/wall/:id (owner or admin/superadmin)
+            const wallDelMatch = path.match(/^\/api\/wall\/(\d+)$/);
+            if (request.method === "DELETE" && wallDelMatch) {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                const id = Number(wallDelMatch[1]);
+                const wp = await env.DB.prepare("SELECT id, profile_username, author, body FROM wall_posts WHERE id = ?")
+                    .bind(id)
+                    .first();
+                if (!wp) return json({ error: "Wall post not found" }, 404, env, request);
+                const allowed =
+                    session.role === "superadmin" ||
+                    session.role === "admin" ||
+                    session.username.toLowerCase() === wp.author.toLowerCase();
+                if (!allowed) return json({ error: "Forbidden" }, 403, env, request);
+                await env.DB.prepare("DELETE FROM wall_posts WHERE id = ?").bind(id).run();
+                await logAudit(
+                    env,
+                    wp.author,
+                    "wall_post_deleted",
+                    `Deleted by ${session.username} | Wall post #${wp.id}: ${wp.body}`
+                );
+                return json({ ok: true }, 200, env, request);
+            }
+
+            // GET /api/settings (profile settings + active sessions + pending deletion request)
+            if (request.method === "GET" && path === "/api/settings") {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                const prof =
+                    (await env.DB.prepare(
+                        "SELECT avatar_url, cover_url, bio, hide_activity FROM user_profiles WHERE lower(username) = lower(?)"
+                    ).bind(session.username).first()) || { avatar_url: "", cover_url: "", bio: "", hide_activity: 0 };
+
+                const { results: sessRows } = await env.DB.prepare(
+                    "SELECT token, created_at FROM sessions WHERE lower(username) = lower(?) ORDER BY created_at DESC LIMIT 20"
+                ).bind(session.username).all();
+                const sessions = sessRows.map((s) => ({
+                    id: s.token.slice(0, 8),
+                    created_at: s.created_at,
+                    current: s.token === session.token,
+                }));
+
+                const delReq = await env.DB.prepare(
+                    "SELECT id, reason, status, created_at FROM deletion_requests WHERE lower(username) = lower(?) AND status = 'pending' ORDER BY id DESC LIMIT 1"
+                ).bind(session.username).first();
+
+                return json(
+                    {
+                        profile: {
+                            avatar_url: prof.avatar_url || "",
+                            cover_url: prof.cover_url || "",
+                            bio: prof.bio || "",
+                            hide_activity: Boolean(prof.hide_activity),
+                        },
+                        sessions,
+                        deletion_request: delReq || null,
+                    },
+                    200,
+                    env,
+                    request
+                );
+            }
+
+            // PATCH /api/settings/profile
+            if (request.method === "PATCH" && path === "/api/settings/profile") {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                const payload = await request.json().catch(() => ({}));
+                const avatarUrl = cleanHttpsUrl(payload.avatar_url || "");
+                const coverUrl = cleanHttpsUrl(payload.cover_url || "");
+                if (avatarUrl === null) return json({ error: "Avatar URL must start with https://" }, 400, env, request);
+                if (coverUrl === null) return json({ error: "Cover URL must start with https://" }, 400, env, request);
+                const bio = cleanText(payload.bio || "", MAX_BIO);
+                const hideActivity = payload.hide_activity ? 1 : 0;
+
+                const prev =
+                    (await env.DB.prepare(
+                        "SELECT avatar_url, cover_url, bio, hide_activity FROM user_profiles WHERE lower(username) = lower(?)"
+                    ).bind(session.username).first()) || { avatar_url: "", cover_url: "", bio: "", hide_activity: 0 };
+
+                await env.DB.prepare(
+                    `INSERT INTO user_profiles (username, avatar_url, cover_url, bio, hide_activity, updated_at)
+                     VALUES (?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                     ON CONFLICT(username) DO UPDATE SET
+                        avatar_url = excluded.avatar_url,
+                        cover_url = excluded.cover_url,
+                        bio = excluded.bio,
+                        hide_activity = excluded.hide_activity,
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+                ).bind(session.username, avatarUrl, coverUrl, bio, hideActivity).run();
+
+                const changes = [];
+                if (prev.avatar_url !== avatarUrl) changes.push(`avatar: "${prev.avatar_url}" -> "${avatarUrl}"`);
+                if (prev.cover_url !== coverUrl) changes.push(`cover: "${prev.cover_url}" -> "${coverUrl}"`);
+                if (prev.bio !== bio) changes.push(`bio: "${prev.bio}" -> "${bio}"`);
+                if (Boolean(prev.hide_activity) !== Boolean(hideActivity)) {
+                    changes.push(`hide_activity: ${Boolean(prev.hide_activity)} -> ${Boolean(hideActivity)}`);
+                }
+                if (changes.length > 0) {
+                    await logAudit(env, session.username, "profile_update", changes.join(" | "));
+                }
+                return json({ ok: true }, 200, env, request);
+            }
+
+            // POST /api/settings/sessions/revoke-others
+            if (request.method === "POST" && path === "/api/settings/sessions/revoke-others") {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                await env.DB.prepare("DELETE FROM sessions WHERE lower(username) = lower(?) AND token != ?")
+                    .bind(session.username, session.token)
+                    .run();
+                await logAudit(env, session.username, "sessions_revoked", "Revoked all other sessions");
+                return json({ ok: true }, 200, env, request);
+            }
+
+            // POST /api/settings/delete-request (users cannot self-delete; must request)
+            if (request.method === "POST" && path === "/api/settings/delete-request") {
+                const session = await getSession(request, env);
+                if (!session) return json({ error: "Login required" }, 401, env, request);
+                if (session.role === "superadmin") {
+                    return json({ error: "Superadmin account cannot be deleted" }, 400, env, request);
+                }
+                const payload = await request.json().catch(() => ({}));
+                const reason = cleanText(payload.reason || "", MAX_REASON);
+                const existing = await env.DB.prepare(
+                    "SELECT id FROM deletion_requests WHERE lower(username) = lower(?) AND status = 'pending'"
+                ).bind(session.username).first();
+                if (existing) {
+                    return json({ error: "You already have a pending deletion request" }, 409, env, request);
+                }
+                await env.DB.prepare("INSERT INTO deletion_requests (username, reason) VALUES (?, ?)")
+                    .bind(session.username, reason)
+                    .run();
+                await logAudit(env, session.username, "deletion_requested", reason || "(no reason)");
+                return json({ ok: true }, 201, env, request);
             }
 
             // GET /api/threads?board=mods (public read)
@@ -322,7 +533,7 @@ export default {
                 return json({ thread, posts }, 200, env, request);
             }
 
-            // POST /api/threads (requires login; /info/ only superadmin)
+            // POST /api/threads
             if (request.method === "POST" && path === "/api/threads") {
                 const session = await getSession(request, env);
                 if (!session) return json({ error: "Login required to post" }, 401, env, request);
@@ -348,10 +559,11 @@ export default {
                 const result = await env.DB.prepare(
                     "INSERT INTO threads (board, title, author, body) VALUES (?, ?, ?, ?)"
                 ).bind(board, title, session.username, body).run();
+                await logAudit(env, session.username, "thread_create", `/${board}/ #${result.meta.last_row_id}: ${title}`);
                 return json({ id: result.meta.last_row_id }, 201, env, request);
             }
 
-            // POST /api/threads/:id/posts (requires login)
+            // POST /api/threads/:id/posts
             const replyMatch = path.match(/^\/api\/threads\/(\d+)\/posts$/);
             if (request.method === "POST" && replyMatch) {
                 const session = await getSession(request, env);
@@ -381,13 +593,14 @@ export default {
                 await env.DB.prepare(
                     "UPDATE threads SET updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?"
                 ).bind(threadId).run();
+                await logAudit(env, session.username, "post_create", `Thread #${threadId} Reply #${result.meta.last_row_id}: ${body}`);
                 return json({ id: result.meta.last_row_id }, 201, env, request);
             }
 
             // Superadmin only: PATCH /api/threads/:id (pin / lock)
             if (request.method === "PATCH" && threadMatch) {
                 const session = await getSession(request, env);
-                if (!session || session.role !== "superadmin") return json({ error: "Forbidden" }, 403, env, request);
+                if (!session || session.role !== "superadmin") return json({ error: "Not found" }, 404, env, request);
                 const id = Number(threadMatch[1]);
                 const payload = await request.json().catch(() => ({}));
                 await env.DB.prepare("UPDATE threads SET pinned = ?, locked = ? WHERE id = ?")
@@ -396,28 +609,52 @@ export default {
                 return json({ ok: true }, 200, env, request);
             }
 
-            // Admin & Superadmin: DELETE /api/threads/:id
+            // Admin & Superadmin: DELETE /api/threads/:id (archived in audit_logs!)
             if (request.method === "DELETE" && threadMatch) {
                 const session = await getSession(request, env);
                 if (!session || (session.role !== "admin" && session.role !== "superadmin")) {
                     return json({ error: "Forbidden" }, 403, env, request);
                 }
-                await env.DB.prepare("DELETE FROM threads WHERE id = ?").bind(Number(threadMatch[1])).run();
+                const id = Number(threadMatch[1]);
+                const t = await env.DB.prepare("SELECT id, board, title, author, body FROM threads WHERE id = ?")
+                    .bind(id)
+                    .first();
+                if (t) {
+                    await env.DB.prepare("DELETE FROM threads WHERE id = ?").bind(id).run();
+                    await logAudit(
+                        env,
+                        t.author,
+                        "thread_deleted",
+                        `Deleted by ${session.username} | /${t.board}/ #${t.id} "${t.title}": ${t.body}`
+                    );
+                }
                 return json({ ok: true }, 200, env, request);
             }
 
-            // Admin & Superadmin: DELETE /api/posts/:id
+            // Admin & Superadmin: DELETE /api/posts/:id (archived in audit_logs!)
             const postMatch = path.match(/^\/api\/posts\/(\d+)$/);
             if (request.method === "DELETE" && postMatch) {
                 const session = await getSession(request, env);
                 if (!session || (session.role !== "admin" && session.role !== "superadmin")) {
                     return json({ error: "Forbidden" }, 403, env, request);
                 }
-                await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(Number(postMatch[1])).run();
+                const id = Number(postMatch[1]);
+                const p = await env.DB.prepare("SELECT id, thread_id, author, body FROM posts WHERE id = ?")
+                    .bind(id)
+                    .first();
+                if (p) {
+                    await env.DB.prepare("DELETE FROM posts WHERE id = ?").bind(id).run();
+                    await logAudit(
+                        env,
+                        p.author,
+                        "post_deleted",
+                        `Deleted by ${session.username} | Thread #${p.thread_id} Reply #${p.id}: ${p.body}`
+                    );
+                }
                 return json({ ok: true }, 200, env, request);
             }
 
-            // Moderator & Superadmin: POST /api/mod/warn
+            // Moderator & Superadmin: POST /api/mod/warn (cannot warn superadmin or self)
             if (request.method === "POST" && path === "/api/mod/warn") {
                 const session = await getSession(request, env);
                 if (!session || (session.role !== "moderator" && session.role !== "superadmin")) {
@@ -426,12 +663,14 @@ export default {
                 const payload = await request.json().catch(() => ({}));
                 const target = cleanText(payload.username, MAX_USERNAME);
                 const reason = cleanText(payload.reason, MAX_REASON);
-                if (!target || !reason) {
-                    return json({ error: "Username and reason are required" }, 400, env, request);
+                if (!target || !reason) return json({ error: "Username and reason are required" }, 400, env, request);
+                if (isSuperadminUsername(target, env) || target.toLowerCase() === session.username.toLowerCase()) {
+                    return json({ error: "Cannot warn this user" }, 403, env, request);
                 }
-                await env.DB.prepare(
-                    "INSERT INTO warnings (target_username, issued_by, reason) VALUES (?, ?, ?)"
-                ).bind(target, session.username, reason).run();
+                await env.DB.prepare("INSERT INTO warnings (target_username, issued_by, reason) VALUES (?, ?, ?)")
+                    .bind(target, session.username, reason)
+                    .run();
+                await logAudit(env, target, "warned", `By ${session.username}: ${reason}`);
                 return json({ ok: true }, 201, env, request);
             }
 
@@ -444,16 +683,14 @@ export default {
                 const payload = await request.json().catch(() => ({}));
                 const message = cleanText(payload.message, MAX_REASON);
                 const threadId = payload.threadId ? Number(payload.threadId) : null;
-                if (!message) {
-                    return json({ error: "Ping message is required" }, 400, env, request);
-                }
-                await env.DB.prepare(
-                    "INSERT INTO admin_pings (from_username, message, thread_id) VALUES (?, ?, ?)"
-                ).bind(session.username, message, threadId).run();
+                if (!message) return json({ error: "Ping message is required" }, 400, env, request);
+                await env.DB.prepare("INSERT INTO admin_pings (from_username, message, thread_id) VALUES (?, ?, ?)")
+                    .bind(session.username, message, threadId)
+                    .run();
                 return json({ ok: true }, 201, env, request);
             }
 
-            // Admin & Superadmin: POST /api/admin/ban-by-name (ban user directly from thread/post)
+            // Admin & Superadmin: POST /api/admin/ban-by-name (cannot ban superadmin, self, or other admins)
             if (request.method === "POST" && path === "/api/admin/ban-by-name") {
                 const session = await getSession(request, env);
                 if (!session || (session.role !== "admin" && session.role !== "superadmin")) {
@@ -462,6 +699,9 @@ export default {
                 const payload = await request.json().catch(() => ({}));
                 const targetName = cleanText(payload.username, MAX_USERNAME);
                 if (!targetName) return json({ error: "Username is required" }, 400, env, request);
+                if (isSuperadminUsername(targetName, env)) {
+                    return json({ error: "Superadmin cannot be banned" }, 403, env, request);
+                }
                 const target = await env.DB.prepare("SELECT id, username, role FROM users WHERE lower(username) = lower(?)")
                     .bind(targetName)
                     .first();
@@ -469,11 +709,12 @@ export default {
                 if (target.username.toLowerCase() === session.username.toLowerCase()) {
                     return json({ error: "You cannot ban yourself" }, 400, env, request);
                 }
-                if (session.role === "admin" && target.role === "admin") {
+                if (session.role === "admin" && (target.role === "admin" || target.role === "superadmin")) {
                     return json({ error: "Admins cannot ban other admins" }, 403, env, request);
                 }
                 await env.DB.prepare("UPDATE users SET banned = 1 WHERE id = ?").bind(target.id).run();
                 await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
+                await logAudit(env, target.username, "banned", `Banned by ${session.username}`);
                 return json({ ok: true }, 200, env, request);
             }
 
@@ -489,7 +730,7 @@ export default {
                 return json({ pings: results }, 200, env, request);
             }
 
-            // Admin & Superadmin: PATCH /api/admin/pings/:id (resolve)
+            // Admin & Superadmin: PATCH /api/admin/pings/:id
             const pingMatch = path.match(/^\/api\/admin\/pings\/(\d+)$/);
             if (request.method === "PATCH" && pingMatch) {
                 const session = await getSession(request, env);
@@ -502,67 +743,138 @@ export default {
                 return json({ ok: true }, 200, env, request);
             }
 
-            // Superadmin ONLY: GET /api/superadmin/overview (users + warnings + pings)
-            if (request.method === "GET" && path === "/api/superadmin/overview") {
-                const session = await getSession(request, env);
-                if (!session || session.role !== "superadmin") return json({ error: "Forbidden" }, 403, env, request);
-                const { results: users } = await env.DB.prepare(
-                    "SELECT id, username, role, banned, created_at FROM users ORDER BY id DESC LIMIT 200"
-                ).all();
-                const { results: warnings } = await env.DB.prepare(
-                    "SELECT id, target_username, issued_by, reason, created_at FROM warnings ORDER BY id DESC LIMIT 100"
-                ).all();
-                const { results: pings } = await env.DB.prepare(
-                    "SELECT id, from_username, message, thread_id, resolved, created_at FROM admin_pings ORDER BY resolved ASC, id DESC LIMIT 100"
-                ).all();
-                return json({ users, warnings, pings }, 200, env, request);
-            }
+            // =================================================================
+            // SUPERADMIN-ONLY ENDPOINTS (return 404 to everyone else!)
+            // =================================================================
 
-            // Superadmin ONLY: PATCH /api/superadmin/users/:id (change role or ban/unban)
-            const userMatch = path.match(/^\/api\/superadmin\/users\/(\d+)$/);
-            if (request.method === "PATCH" && userMatch) {
+            if (path.startsWith("/api/superadmin/")) {
                 const session = await getSession(request, env);
-                if (!session || session.role !== "superadmin") return json({ error: "Forbidden" }, 403, env, request);
-                const id = Number(userMatch[1]);
-                const target = await env.DB.prepare("SELECT id, username, role, banned FROM users WHERE id = ?")
-                    .bind(id)
-                    .first();
-                if (!target) return json({ error: "User not found" }, 404, env, request);
-                if (target.username.toLowerCase() === session.username.toLowerCase()) {
-                    return json({ error: "You cannot modify or ban yourself" }, 400, env, request);
+                if (!session || session.role !== "superadmin") {
+                    return json({ error: "Not found" }, 404, env, request);
                 }
 
-                const payload = await request.json().catch(() => ({}));
-                const newRole = payload.role && ASSIGNABLE_ROLES.has(payload.role) ? payload.role : target.role;
-                const newBanned = payload.banned !== undefined ? (payload.banned ? 1 : 0) : target.banned;
+                // GET /api/superadmin/overview
+                if (request.method === "GET" && path === "/api/superadmin/overview") {
+                    const { results: users } = await env.DB.prepare(
+                        "SELECT id, username, role, banned, created_at FROM users ORDER BY id DESC LIMIT 200"
+                    ).all();
+                    const { results: warnings } = await env.DB.prepare(
+                        "SELECT id, target_username, issued_by, reason, created_at FROM warnings ORDER BY id DESC LIMIT 100"
+                    ).all();
+                    const { results: pings } = await env.DB.prepare(
+                        "SELECT id, from_username, message, thread_id, resolved, created_at FROM admin_pings ORDER BY resolved ASC, id DESC LIMIT 100"
+                    ).all();
+                    const { results: deletionRequests } = await env.DB.prepare(
+                        "SELECT id, username, reason, status, created_at FROM deletion_requests ORDER BY status DESC, id DESC LIMIT 100"
+                    ).all();
+                    const { results: auditUsers } = await env.DB.prepare(
+                        "SELECT username, COUNT(*) AS event_count, MAX(created_at) AS last_event FROM audit_logs GROUP BY username ORDER BY last_event DESC LIMIT 200"
+                    ).all();
+                    const { results: allThreads } = await env.DB.prepare(
+                        "SELECT id, board, title, author, created_at FROM threads ORDER BY id DESC LIMIT 100"
+                    ).all();
+                    const { results: allPosts } = await env.DB.prepare(
+                        `SELECT p.id, p.thread_id, p.author, p.body, p.created_at, t.title AS thread_title
+                         FROM posts p JOIN threads t ON t.id = p.thread_id
+                         ORDER BY p.id DESC LIMIT 100`
+                    ).all();
+                    const { results: allWall } = await env.DB.prepare(
+                        "SELECT id, profile_username, author, body, created_at FROM wall_posts ORDER BY id DESC LIMIT 100"
+                    ).all();
+                    return json(
+                        {
+                            users,
+                            warnings,
+                            pings,
+                            deletion_requests: deletionRequests,
+                            audit_users: auditUsers,
+                            threads: allThreads,
+                            posts: allPosts,
+                            wall_posts: allWall,
+                        },
+                        200,
+                        env,
+                        request
+                    );
+                }
 
-                await env.DB.prepare("UPDATE users SET role = ?, banned = ? WHERE id = ?")
-                    .bind(newRole, newBanned, id)
-                    .run();
-                if (newBanned) {
-                    await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
-                } else {
-                    await env.DB.prepare("UPDATE sessions SET role = ? WHERE username = ?")
-                        .bind(newRole, target.username)
+                // GET /api/superadmin/audit/:username
+                const auditUserMatch = path.match(/^\/api\/superadmin\/audit\/([^/]+)$/);
+                if (request.method === "GET" && auditUserMatch) {
+                    const target = decodeURIComponent(auditUserMatch[1]);
+                    const { results: logs } = await env.DB.prepare(
+                        "SELECT id, username, action, details, created_at FROM audit_logs WHERE lower(username) = lower(?) ORDER BY id DESC LIMIT 200"
+                    ).bind(target).all();
+                    return json({ logs }, 200, env, request);
+                }
+
+                // PATCH /api/superadmin/deletion-requests/:id (approve or reject)
+                const delReqMatch = path.match(/^\/api\/superadmin\/deletion-requests\/(\d+)$/);
+                if (request.method === "PATCH" && delReqMatch) {
+                    const id = Number(delReqMatch[1]);
+                    const payload = await request.json().catch(() => ({}));
+                    const reqRow = await env.DB.prepare("SELECT id, username FROM deletion_requests WHERE id = ?")
+                        .bind(id)
+                        .first();
+                    if (!reqRow) return json({ error: "Not found" }, 404, env, request);
+                    if (payload.approve) {
+                        await env.DB.prepare("DELETE FROM sessions WHERE lower(username) = lower(?)").bind(reqRow.username).run();
+                        await env.DB.prepare("DELETE FROM users WHERE lower(username) = lower(?)").bind(reqRow.username).run();
+                        await env.DB.prepare("UPDATE deletion_requests SET status = 'approved' WHERE id = ?").bind(id).run();
+                        await logAudit(env, reqRow.username, "account_deleted", `Approved deletion request #${id}`);
+                    } else {
+                        await env.DB.prepare("UPDATE deletion_requests SET status = 'rejected' WHERE id = ?").bind(id).run();
+                        await logAudit(env, reqRow.username, "deletion_rejected", `Rejected deletion request #${id}`);
+                    }
+                    return json({ ok: true }, 200, env, request);
+                }
+
+                // PATCH /api/superadmin/users/:id
+                const userMatch = path.match(/^\/api\/superadmin\/users\/(\d+)$/);
+                if (request.method === "PATCH" && userMatch) {
+                    const id = Number(userMatch[1]);
+                    const target = await env.DB.prepare("SELECT id, username, role, banned FROM users WHERE id = ?")
+                        .bind(id)
+                        .first();
+                    if (!target) return json({ error: "User not found" }, 404, env, request);
+                    if (isSuperadminUsername(target.username, env) || target.username.toLowerCase() === session.username.toLowerCase()) {
+                        return json({ error: "Cannot modify superadmin" }, 400, env, request);
+                    }
+                    const payload = await request.json().catch(() => ({}));
+                    const newRole = payload.role && ASSIGNABLE_ROLES.has(payload.role) ? payload.role : target.role;
+                    const newBanned = payload.banned !== undefined ? (payload.banned ? 1 : 0) : target.banned;
+
+                    await env.DB.prepare("UPDATE users SET role = ?, banned = ? WHERE id = ?")
+                        .bind(newRole, newBanned, id)
                         .run();
+                    if (newBanned) {
+                        await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
+                        await logAudit(env, target.username, "banned", `Banned by ${session.username}`);
+                    } else {
+                        await env.DB.prepare("UPDATE sessions SET role = ? WHERE username = ?")
+                            .bind(newRole, target.username)
+                            .run();
+                        if (newRole !== target.role) {
+                            await logAudit(env, target.username, "role_change", `${target.role} -> ${newRole}`);
+                        }
+                    }
+                    return json({ ok: true }, 200, env, request);
                 }
-                return json({ ok: true }, 200, env, request);
-            }
 
-            // Superadmin ONLY: DELETE /api/superadmin/users/:id
-            if (request.method === "DELETE" && userMatch) {
-                const session = await getSession(request, env);
-                if (!session || session.role !== "superadmin") return json({ error: "Forbidden" }, 403, env, request);
-                const id = Number(userMatch[1]);
-                const target = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(id).first();
-                if (target && target.username.toLowerCase() === session.username.toLowerCase()) {
-                    return json({ error: "You cannot delete yourself" }, 400, env, request);
+                // DELETE /api/superadmin/users/:id
+                if (request.method === "DELETE" && userMatch) {
+                    const id = Number(userMatch[1]);
+                    const target = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(id).first();
+                    if (target && (isSuperadminUsername(target.username, env) || target.username.toLowerCase() === session.username.toLowerCase())) {
+                        return json({ error: "Cannot delete superadmin" }, 400, env, request);
+                    }
+                    if (target) {
+                        await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
+                        await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id).run();
+                        await logAudit(env, target.username, "account_deleted", `Deleted by ${session.username}`);
+                    }
+                    return json({ ok: true }, 200, env, request);
                 }
-                if (target) {
-                    await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
-                    await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id).run();
-                }
-                return json({ ok: true }, 200, env, request);
             }
 
             return json({ error: "Not found" }, 404, env, request);
