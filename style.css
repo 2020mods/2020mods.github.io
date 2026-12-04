@@ -71,9 +71,27 @@ img {
 }
 
 .site-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px 24px;
     width: 100%;
     padding: 12px 12px 0;
     border-bottom: 1px solid #ffffff;
+}
+
+.site-logo {
+    display: inline-block;
+    margin-bottom: 8px;
+    padding: 4px 10px;
+    border: 1px solid #ffffff;
+    color: #ffffff;
+    background-color: #000000;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
 }
 
 .site-nav {
@@ -107,7 +125,11 @@ img {
     max-width: 788px;
     flex: 1;
     margin: 0 auto;
-    padding: 32px 0 36px;
+    padding: 24px 0 36px;
+}
+
+.page-content--wide {
+    max-width: 1120px;
 }
 
 .content-card {
@@ -121,54 +143,67 @@ img {
     line-height: 1.35;
 }
 
-/* Pure CSS tabs for /mods/ */
-.tabs {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
+/* Sidebar + panels layout for /mods/ */
+.mods-layout {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+    align-items: start;
 }
 
-.tab-label {
-    order: 1;
-    display: inline-block;
-    margin: 0 8px -1px 0;
-    padding: 5px 10px;
+.mods-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    border: 1px solid #ffffff;
+    padding: 12px;
+}
+
+.sidebar-tab {
+    display: block;
+    width: 100%;
+    padding: 8px 12px;
     border: 1px solid #ffffff;
     background-color: #000000;
     color: #ffffff;
     font-size: 16px;
     line-height: 1.25;
     cursor: pointer;
-    white-space: nowrap;
+    text-align: left;
 }
 
-.tab-label:hover {
+.sidebar-tab:hover {
     background-color: #ffffff;
     color: #000000;
 }
 
-.tab-input:focus-visible + .tab-label {
-    outline: 2px solid #ffffff;
-    outline-offset: 2px;
-    background-color: #ffffff;
-    color: #000000;
-}
-
-.tab-input:checked + .tab-label {
+.mods-layout:has(#tab-active:checked) .sidebar-tab[for="tab-active"],
+.mods-layout:has(#tab-dead:checked) .sidebar-tab[for="tab-dead"],
+.mods-layout:has(#tab-suggestions:checked) .sidebar-tab[for="tab-suggestions"] {
     background-color: #ffffff;
     color: #000000;
     font-weight: 700;
 }
 
+.mods-layout:has(#tab-active:focus-visible) .sidebar-tab[for="tab-active"],
+.mods-layout:has(#tab-dead:focus-visible) .sidebar-tab[for="tab-dead"],
+.mods-layout:has(#tab-suggestions:focus-visible) .sidebar-tab[for="tab-suggestions"] {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+}
+
+.mods-panels {
+    min-width: 0;
+}
+
 .tab-panel {
-    order: 2;
     display: none;
     width: 100%;
     border: 1px solid #ffffff;
     padding: 12px;
 }
 
-.tab-input:checked + .tab-label + .tab-panel {
+.tab-input:checked + .tab-panel {
     display: block;
 }
 
@@ -309,10 +344,15 @@ img {
 
 @media (min-width: 680px) {
     .site-header {
-        display: flex;
         min-height: 66px;
-        align-items: flex-end;
+        gap: 16px 48px;
         padding: 0 18px;
+    }
+
+    .site-logo {
+        margin-bottom: 10px;
+        padding: 4px 14px;
+        font-size: 22px;
     }
 
     .site-nav {
@@ -326,18 +366,29 @@ img {
 
     .page-content {
         width: calc(100% - 36px);
-        padding: 64px 0 56px;
+        padding: 40px 0 56px;
+    }
+
+    .mods-layout {
+        grid-template-columns: 220px minmax(0, 1fr);
+        gap: 24px;
+        align-items: stretch;
+    }
+
+    .mods-sidebar {
+        min-height: 420px;
+        padding: 14px;
+        gap: 12px;
+    }
+
+    .sidebar-tab {
+        padding: 10px 14px;
+        font-size: 18px;
     }
 
     .content-card,
     .tab-panel {
         padding: 16px;
-    }
-
-    .tab-label {
-        margin-right: 12px;
-        padding: 5px 14px;
-        font-size: 18px;
     }
 
     .card-description {
