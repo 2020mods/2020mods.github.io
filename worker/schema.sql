@@ -36,6 +36,25 @@ CREATE TABLE IF NOT EXISTS posts (
     FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS warnings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_username TEXT NOT NULL,
+    issued_by TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS admin_pings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    from_username TEXT NOT NULL,
+    message TEXT NOT NULL,
+    thread_id INTEGER,
+    resolved INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_threads_board_updated ON threads(board, pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_thread ON posts(thread_id, id ASC);
 CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
+CREATE INDEX IF NOT EXISTS idx_warnings_target ON warnings(target_username, id DESC);
+CREATE INDEX IF NOT EXISTS idx_pings_resolved ON admin_pings(resolved, id DESC);
