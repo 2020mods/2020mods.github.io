@@ -230,6 +230,67 @@ export default {
                 return json({ token, user: { username: user.username, role: user.role } }, 200, env, request);
             }
 
+            // GET /api/users/:username (public user profile)
+            const profileMatch = path.match(/^\/api\/users\/([a-zA-Z0-9_-]{1,32})$/);
+            if (request.method === "GET" && profileMatch) {
+                const uname = profileMatch[1];
+                const user = await env.DB.prepare(
+                    "SELECT username, role, banned, created_at FROM users WHERE lower(username) = lower(?)"
+                ).bind(uname).first();
+
+                const isSuperadminProfile =
+                    !user && env.ADMIN_USERNAME && uname.toLowerCase() === env.ADMIN_USERNAME.toLowerCase();
+
+                if (!user && !isSuperadminProfile) {
+                    return json({ error: "User not found" }, 404, env, request);
+                }
+
+                const canonicalName = user ? user.username : env.ADMIN_USERNAME;
+                const lastSession = await env.DB.prepare(
+                    "SELECT created_at FROM sessions WHERE lower(username) = lower(?) ORDER BY created_at DESC LIMIT 1"
+                ).bind(canonicalName).first();
+
+                const threadCountRow = await env.DB.prepare(
+                    "SELECT COUNT(*) AS cnt FROM threads WHERE lower(author) = lower(?)"
+                ).bind(canonicalName).first();
+
+                const postCountRow = await env.DB.prepare(
+                    "SELECT COUNT(*) AS cnt FROM posts WHERE lower(author) = lower(?)"
+                ).bind(canonicalName).first();
+
+                const { results: threads } = await env.DB.prepare(
+                    "SELECT id, board, title, created_at FROM threads WHERE lower(author) = lower(?) ORDER BY id DESC LIMIT 30"
+                ).bind(canonicalName).all();
+
+                const { results: posts } = await env.DB.prepare(
+                    `SELECT p.id, p.thread_id, p.body, p.created_at, t.title AS thread_title, t.author AS thread_author
+                     FROM posts p
+                     JOIN threads t ON t.id = p.thread_id
+                     WHERE lower(p.author) = lower(?)
+                     ORDER BY p.id DESC
+                     LIMIT 30`
+                ).bind(canonicalName).all();
+
+                return json(
+                    {
+                        profile: {
+                            username: canonicalName,
+                            role: user ? user.role : "superadmin",
+                            banned: user ? Boolean(user.banned) : false,
+                            created_at: user ? user.created_at : null,
+                            last_login: lastSession ? lastSession.created_at : null,
+                            thread_count: threadCountRow ? threadCountRow.cnt : 0,
+                            post_count: postCountRow ? postCountRow.cnt : 0,
+                        },
+                        threads,
+                        posts,
+                    },
+                    200,
+                    env,
+                    request
+                );
+            }
+
             // GET /api/threads?board=mods (public read)
             if (request.method === "GET" && path === "/api/threads") {
                 const board = url.searchParams.get("board") || "mods";
@@ -405,6 +466,9 @@ export default {
                     .bind(targetName)
                     .first();
                 if (!target) return json({ error: "User not found" }, 404, env, request);
+                if (target.username.toLowerCase() === session.username.toLowerCase()) {
+                    return json({ error: "You cannot ban yourself" }, 400, env, request);
+                }
                 if (session.role === "admin" && target.role === "admin") {
                     return json({ error: "Admins cannot ban other admins" }, 403, env, request);
                 }
@@ -464,6 +528,9 @@ export default {
                     .bind(id)
                     .first();
                 if (!target) return json({ error: "User not found" }, 404, env, request);
+                if (target.username.toLowerCase() === session.username.toLowerCase()) {
+                    return json({ error: "You cannot modify or ban yourself" }, 400, env, request);
+                }
 
                 const payload = await request.json().catch(() => ({}));
                 const newRole = payload.role && ASSIGNABLE_ROLES.has(payload.role) ? payload.role : target.role;
@@ -488,6 +555,9 @@ export default {
                 if (!session || session.role !== "superadmin") return json({ error: "Forbidden" }, 403, env, request);
                 const id = Number(userMatch[1]);
                 const target = await env.DB.prepare("SELECT username FROM users WHERE id = ?").bind(id).first();
+                if (target && target.username.toLowerCase() === session.username.toLowerCase()) {
+                    return json({ error: "You cannot delete yourself" }, 400, env, request);
+                }
                 if (target) {
                     await env.DB.prepare("DELETE FROM sessions WHERE username = ?").bind(target.username).run();
                     await env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id).run();
