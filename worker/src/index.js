@@ -3,7 +3,6 @@ const MAX_TITLE = 120;
 const MAX_USERNAME = 24;
 const MAX_BODY = 4000;
 const POST_COOLDOWN_MS = 10000;
-const CAPTCHA_TTL_MS = 10 * 60 * 1000;
 
 const rateMap = new Map();
 let isolateSalt = null;
@@ -70,45 +69,18 @@ async function hashPassword(password, salt) {
     return toHex(bits);
 }
 
-async function signCaptcha(payloadStr, secret) {
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-        "raw",
-        enc.encode(secret || "2020mods-captcha-key"),
-        { name: "HMAC", hash: "SHA-256" },
-        false,
-        ["sign"]
-    );
-    const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payloadStr));
-    return toHex(sig);
-}
-
-async function createCaptcha(env) {
-    const a = 2 + Math.floor(Math.random() * 15);
-    const b = 2 + Math.floor(Math.random() * 15);
-    const answer = String(a + b);
-    const exp = Date.now() + CAPTCHA_TTL_MS;
-    const nonce = randomHex(8);
-    const payload = `${answer}:${exp}:${nonce}`;
-    const sig = await signCaptcha(payload, env.ADMIN_TOKEN);
-    const token = btoa(`${exp}:${nonce}:${sig}`);
-    return { question: `${a} + ${b} = ?`, token };
-}
-
-async function verifyCaptcha(token, userAnswer, env) {
-    if (!token || typeof userAnswer !== "string") return false;
-    try {
-        const decoded = atob(token);
-        const parts = decoded.split(":");
-        if (parts.length !== 3) return false;
-        const [expStr, nonce, sig] = parts;
-        const exp = Number(expStr);
-        if (!exp || Date.now() > exp) return false;
-        const expectedSig = await signCaptcha(`${userAnswer.trim()}:${exp}:${nonce}`, env.ADMIN_TOKEN);
-        return constantTimeEqual(sig, expectedSig);
-    } catch {
-        return false;
-    }
+async function verifyTurnstile(token, env) {
+    if (!env.TURNSTILE_SECRET) return true;
+    if (!token || typeof token !== "string") return false;
+    const form = new URLSearchParams();
+    form.set("secret", env.TURNSTILE_SECRET);
+    form.set("response", token);
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+        method: "POST",
+        body: form,
+    });
+    const result = await res.json().catch(() => ({}));
+    return Boolean(result.success);
 }
 
 async function getSession(request, env) {
@@ -157,12 +129,6 @@ export default {
         const path = url.pathname.replace(/\/+$/, "");
 
         try {
-            // GET /api/captcha
-            if (request.method === "GET" && path === "/api/captcha") {
-                const captcha = await createCaptcha(env);
-                return json(captcha, 200, env, request);
-            }
-
             // GET /api/auth/me
             if (request.method === "GET" && path === "/api/auth/me") {
                 const session = await getSession(request, env);
@@ -182,8 +148,8 @@ export default {
             // POST /api/auth/register
             if (request.method === "POST" && path === "/api/auth/register") {
                 const payload = await request.json().catch(() => ({}));
-                if (!(await verifyCaptcha(payload.captchaToken, payload.captchaAnswer, env))) {
-                    return json({ error: "Invalid or expired captcha" }, 400, env, request);
+                if (!(await verifyTurnstile(payload.turnstileToken, env))) {
+                    return json({ error: "Captcha verification failed" }, 400, env, request);
                 }
                 const username = cleanText(payload.username, MAX_USERNAME);
                 const password = typeof payload.password === "string" ? payload.password : "";
@@ -216,8 +182,8 @@ export default {
             // POST /api/auth/login
             if (request.method === "POST" && path === "/api/auth/login") {
                 const payload = await request.json().catch(() => ({}));
-                if (!(await verifyCaptcha(payload.captchaToken, payload.captchaAnswer, env))) {
-                    return json({ error: "Invalid or expired captcha" }, 400, env, request);
+                if (!(await verifyTurnstile(payload.turnstileToken, env))) {
+                    return json({ error: "Captcha verification failed" }, 400, env, request);
                 }
                 const username = cleanText(payload.username, MAX_USERNAME);
                 const password = typeof payload.password === "string" ? payload.password : "";
