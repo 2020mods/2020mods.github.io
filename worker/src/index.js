@@ -6,10 +6,16 @@ const MAX_BODY = 4000;
 const MAX_REASON = 300;
 const MAX_BIO = 300;
 const MAX_URL = 500;
+const MAX_BODY_BYTES = 16384;
 const RATE_WINDOW_MS = 60 * 1000;
 const RATE_MAX_POSTS = 7;
+const USER_SESSION_MAX_MS = 14 * 24 * 60 * 60 * 1000;
+const SUPERADMIN_IDLE_MS = 6 * 60 * 60 * 1000;
+const SUPERADMIN_LOCK_MS = 10 * 60 * 1000;
 
 const rateMap = new Map();
+const loginFailMap = new Map();
+const superLoginTimes = [];
 let isolateSalt = null;
 
 function corsHeaders(env, request) {
@@ -171,7 +177,8 @@ async function getSession(request, env) {
             return null;
         }
         if (session.country && reqCountry && session.country !== reqCountry) {
-            await triggerSuperadminLockdown(env, `Region changed (${session.country} -> ${reqCountry})`, reqCountry);
+            await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+            await logAudit(env, session.username, "SUPERADMIN_REGION_ALERT", `Region changed (${session.country} -> ${reqCountry}); session revoked`);
             return null;
         }
         try {
@@ -331,7 +338,7 @@ export default {
                     while (superLoginTimes.length && now - superLoginTimes[0] > 10 * 60 * 1000) {
                         superLoginTimes.shift();
                     }
-                    if (superLoginTimes.length >= 3) {
+                    if (superLoginTimes.length >= 5) {
                         await triggerSuperadminLockdown(env, "Too many superadmin logins in 10 minutes", reqCountry);
                         return json({ error: "Invalid username or password" }, 401, env, request);
                     }
