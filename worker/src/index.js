@@ -2,6 +2,11 @@ const VALID_BOARDS = new Set(["information", "mods", "offtopic", "suggestions"])
 const MAX_TITLE = 120;
 const MAX_AUTHOR = 32;
 const MAX_BODY = 4000;
+const POST_COOLDOWN_MS = 15000;
+
+// Ephemeral in-memory rate limiter (resets on worker restart, never persisted to DB)
+const rateMap = new Map();
+const isolateSalt = crypto.randomUUID();
 
 function corsHeaders(env, request) {
     const origin = request.headers.get("Origin") || "";
@@ -22,6 +27,7 @@ function json(data, status, env, request) {
         status,
         headers: {
             "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
             ...corsHeaders(env, request),
         },
     });
@@ -33,8 +39,36 @@ function cleanText(value, maxLen) {
 }
 
 function isAdmin(request, env) {
-    const token = request.headers.get("X-Admin-Token");
-    return Boolean(env.ADMIN_TOKEN && token && token === env.ADMIN_TOKEN);
+    const token = request.headers.get("X-Admin-Token") || "";
+    const expected = env.ADMIN_TOKEN || "";
+    if (!expected || token.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < expected.length; i++) {
+        diff |= token.charCodeAt(i) ^ expected.charCodeAt(i);
+    }
+    return diff === 0;
+}
+
+async function checkRateLimit(request) {
+    const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+    const data = new TextEncoder().encode(ip + ":" + isolateSalt);
+    const hashBuf = await crypto.subtle.digest("SHA-256", data);
+    const key = Array.from(new Uint8Array(hashBuf).slice(0, 8))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+
+    const now = Date.now();
+    const last = rateMap.get(key) || 0;
+    if (now - last < POST_COOLDOWN_MS) {
+        return Math.ceil((POST_COOLDOWN_MS - (now - last)) / 1000);
+    }
+    rateMap.set(key, now);
+    if (rateMap.size > 1000) {
+        for (const [k, t] of rateMap.entries()) {
+            if (now - t > POST_COOLDOWN_MS * 2) rateMap.delete(k);
+        }
+    }
+    return 0;
 }
 
 async function verifyTurnstile(token, env) {
@@ -61,6 +95,17 @@ export default {
         const path = url.pathname.replace(/\/+$/, "");
 
         try {
+            // POST /api/admin/verify
+            if (request.method === "POST" && path === "/api/admin/verify") {
+                if (!env.ADMIN_TOKEN) {
+                    return json({ ok: false, error: "ADMIN_TOKEN is not configured on Worker" }, 503, env, request);
+                }
+                if (!isAdmin(request, env)) {
+                    return json({ ok: false, error: "Invalid admin token" }, 401, env, request);
+                }
+                return json({ ok: true }, 200, env, request);
+            }
+
             // GET /api/threads?board=mods
             if (request.method === "GET" && path === "/api/threads") {
                 const board = url.searchParams.get("board") || "mods";
@@ -94,12 +139,19 @@ export default {
 
             // POST /api/threads
             if (request.method === "POST" && path === "/api/threads") {
+                const admin = isAdmin(request, env);
+                if (!admin) {
+                    const waitSec = await checkRateLimit(request);
+                    if (waitSec > 0) {
+                        return json({ error: `Please wait ${waitSec}s before posting again` }, 429, env, request);
+                    }
+                }
                 const payload = await request.json().catch(() => ({}));
                 const board = payload.board;
                 if (!VALID_BOARDS.has(board)) {
                     return json({ error: "Invalid board" }, 400, env, request);
                 }
-                if (board === "information" && !isAdmin(request, env)) {
+                if (board === "information" && !admin) {
                     return json({ error: "Only admins can post in Information" }, 403, env, request);
                 }
                 if (!(await verifyTurnstile(payload.turnstileToken, env))) {
@@ -120,12 +172,19 @@ export default {
             // POST /api/threads/:id/posts
             const replyMatch = path.match(/^\/api\/threads\/(\d+)\/posts$/);
             if (request.method === "POST" && replyMatch) {
+                const admin = isAdmin(request, env);
+                if (!admin) {
+                    const waitSec = await checkRateLimit(request);
+                    if (waitSec > 0) {
+                        return json({ error: `Please wait ${waitSec}s before posting again` }, 429, env, request);
+                    }
+                }
                 const threadId = Number(replyMatch[1]);
                 const thread = await env.DB.prepare(
                     "SELECT id, locked FROM threads WHERE id = ?"
                 ).bind(threadId).first();
                 if (!thread) return json({ error: "Thread not found" }, 404, env, request);
-                if (thread.locked && !isAdmin(request, env)) {
+                if (thread.locked && !admin) {
                     return json({ error: "Thread is locked" }, 403, env, request);
                 }
                 const payload = await request.json().catch(() => ({}));
