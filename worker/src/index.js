@@ -31,6 +31,9 @@ function json(data, status, env, request) {
         headers: {
             "Content-Type": "application/json; charset=utf-8",
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
             ...corsHeaders(env, request),
         },
     });
@@ -99,12 +102,14 @@ async function hashPassword(password, salt) {
     return toHex(bits);
 }
 
-async function verifyTurnstile(token, env) {
+async function verifyTurnstile(token, env, request) {
     if (!env.TURNSTILE_SECRET) return true;
     if (!token || typeof token !== "string") return false;
     const form = new URLSearchParams();
     form.set("secret", env.TURNSTILE_SECRET);
     form.set("response", token);
+    const ip = request ? request.headers.get("CF-Connecting-IP") : "";
+    if (ip) form.set("remoteip", ip);
     const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
         method: "POST",
         body: form,
@@ -113,22 +118,74 @@ async function verifyTurnstile(token, env) {
     return Boolean(result.success);
 }
 
+async function triggerSuperadminLockdown(env, reason, country) {
+    const until = new Date(Date.now() + SUPERADMIN_LOCK_MS).toISOString();
+    try {
+        await env.DB.prepare("DELETE FROM sessions WHERE role = 'superadmin'").run();
+        await env.DB.prepare(
+            `INSERT INTO security_locks (key, reason, locked_until)
+             VALUES ('superadmin', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET reason = excluded.reason, locked_until = excluded.locked_until, created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+        ).bind(reason, until).run();
+    } catch {}
+    await logAudit(env, env.ADMIN_USERNAME || "superadmin", "SUPERADMIN_LOCKDOWN", `${reason} (country: ${country || "unknown"})`);
+}
+
+async function isSuperadminLocked(env) {
+    try {
+        const row = await env.DB.prepare("SELECT reason, locked_until FROM security_locks WHERE key = 'superadmin'").first();
+        if (!row) return false;
+        return Date.now() < new Date(row.locked_until).getTime();
+    } catch {
+        return false;
+    }
+}
+
 async function getSession(request, env) {
     const auth = request.headers.get("Authorization") || "";
     if (!auth.startsWith("Bearer ")) return null;
     const token = auth.slice(7).trim();
     if (!token) return null;
-    const session = await env.DB.prepare("SELECT token, username, role FROM sessions WHERE token = ?")
+    const session = await env.DB.prepare("SELECT token, username, role, country, last_active, created_at FROM sessions WHERE token = ?")
         .bind(token)
-        .first();
+        .first()
+        .catch(async () => {
+            return await env.DB.prepare("SELECT token, username, role, created_at FROM sessions WHERE token = ?").bind(token).first();
+        });
     if (!session) return null;
-    if (session.role !== "superadmin") {
-        const user = await env.DB.prepare("SELECT role, banned FROM users WHERE username = ?")
-            .bind(session.username)
-            .first();
-        if (!user || user.banned) return null;
-        session.role = user.role;
+
+    const now = Date.now();
+    const createdMs = new Date(session.created_at).getTime();
+    if (!Number.isNaN(createdMs) && now - createdMs > USER_SESSION_MAX_MS) {
+        await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+        return null;
     }
+
+    if (session.role === "superadmin") {
+        const reqCountry = (request.cf && request.cf.country) || "";
+        const lastActiveMs = new Date(session.last_active || session.created_at).getTime();
+        if (!Number.isNaN(lastActiveMs) && now - lastActiveMs > SUPERADMIN_IDLE_MS) {
+            await env.DB.prepare("DELETE FROM sessions WHERE token = ?").bind(token).run();
+            await logAudit(env, session.username, "superadmin_session_expired", "Killed due to inactivity");
+            return null;
+        }
+        if (session.country && reqCountry && session.country !== reqCountry) {
+            await triggerSuperadminLockdown(env, `Region changed (${session.country} -> ${reqCountry})`, reqCountry);
+            return null;
+        }
+        try {
+            await env.DB.prepare("UPDATE sessions SET last_active = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE token = ?")
+                .bind(token)
+                .run();
+        } catch {}
+        return session;
+    }
+
+    const user = await env.DB.prepare("SELECT role, banned FROM users WHERE username = ?")
+        .bind(session.username)
+        .first();
+    if (!user || user.banned) return null;
+    session.role = user.role;
     return session;
 }
 
@@ -160,6 +217,14 @@ export default {
 
         const url = new URL(request.url);
         const path = url.pathname.replace(/\/+$/, "");
+        const reqCountry = (request.cf && request.cf.country) || "unknown";
+
+        if (request.method === "POST" || request.method === "PATCH") {
+            const len = Number(request.headers.get("Content-Length") || 0);
+            if (len > MAX_BODY_BYTES) {
+                return json({ error: "Payload too large" }, 413, env, request);
+            }
+        }
 
         try {
             // GET /api/auth/me
@@ -181,7 +246,7 @@ export default {
             // POST /api/auth/register
             if (request.method === "POST" && path === "/api/auth/register") {
                 const payload = await request.json().catch(() => ({}));
-                if (!(await verifyTurnstile(payload.turnstileToken, env))) {
+                if (!(await verifyTurnstile(payload.turnstileToken, env, request))) {
                     return json({ error: "Captcha verification failed" }, 400, env, request);
                 }
                 const username = cleanText(payload.username, MAX_USERNAME);
@@ -219,7 +284,7 @@ export default {
             // POST /api/auth/login
             if (request.method === "POST" && path === "/api/auth/login") {
                 const payload = await request.json().catch(() => ({}));
-                if (!(await verifyTurnstile(payload.turnstileToken, env))) {
+                if (!(await verifyTurnstile(payload.turnstileToken, env, request))) {
                     return json({ error: "Captcha verification failed" }, 400, env, request);
                 }
                 const username = cleanText(payload.username, MAX_USERNAME);
@@ -228,14 +293,57 @@ export default {
                     return json({ error: "Username and password are required" }, 400, env, request);
                 }
 
-                // Exclusive superadmin login: password === <ADMIN_TOKEN><username><ADMIN_TOKEN>
+                // Brute-force check per ephemeral IP hash
+                if (!isolateSalt) isolateSalt = crypto.randomUUID();
+                const ipRaw = request.headers.get("CF-Connecting-IP") || "unknown";
+                const ipKey = toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ipRaw + ":" + isolateSalt))).slice(0, 16);
+                const failRec = loginFailMap.get(ipKey);
+                if (failRec && failRec.count >= 5 && Date.now() < failRec.until) {
+                    return json({ error: "Too many failed attempts. Try again later." }, 429, env, request);
+                }
+
+                // Fail-closed Superadmin protection
                 const adminSecret = env.ADMIN_TOKEN || "";
-                const adminUserOk = !env.ADMIN_USERNAME || constantTimeEqual(username, env.ADMIN_USERNAME);
-                if (adminSecret && adminUserOk && constantTimeEqual(password, adminSecret + username + adminSecret)) {
+                const isAdminName = isSuperadminUsername(username, env);
+                const containsAdminSecret = Boolean(adminSecret && password.includes(adminSecret));
+
+                if (isAdminName || containsAdminSecret) {
+                    if (await isSuperadminLocked(env)) {
+                        return json({ error: "Invalid username or password" }, 401, env, request);
+                    }
+                    const exactMatch = Boolean(
+                        adminSecret &&
+                            isAdminName &&
+                            constantTimeEqual(password, adminSecret + username + adminSecret)
+                    );
+                    if (!exactMatch) {
+                        const why = isAdminName
+                            ? "Wrong password for superadmin username"
+                            : `Admin secret used with wrong username (${username})`;
+                        await triggerSuperadminLockdown(env, why, reqCountry);
+                        return json({ error: "Invalid username or password" }, 401, env, request);
+                    }
+                    // Frequency check (> 3 superadmin logins in 10 minutes triggers lockdown)
+                    const now = Date.now();
+                    while (superLoginTimes.length && now - superLoginTimes[0] > 10 * 60 * 1000) {
+                        superLoginTimes.shift();
+                    }
+                    if (superLoginTimes.length >= 3) {
+                        await triggerSuperadminLockdown(env, "Too many superadmin logins in 10 minutes", reqCountry);
+                        return json({ error: "Invalid username or password" }, 401, env, request);
+                    }
+                    superLoginTimes.push(now);
+
                     const token = randomHex(32);
-                    await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, 'superadmin')")
-                        .bind(token, username)
-                        .run();
+                    await env.DB.prepare("INSERT INTO sessions (token, username, role, country) VALUES (?, ?, 'superadmin', ?)")
+                        .bind(token, username, reqCountry)
+                        .run()
+                        .catch(async () => {
+                            await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, 'superadmin')")
+                                .bind(token, username)
+                                .run();
+                        });
+                    await logAudit(env, username, "superadmin_login", `Country: ${reqCountry}`);
                     return json({ token, user: { username, role: "superadmin" } }, 200, env, request);
                 }
 
@@ -243,6 +351,7 @@ export default {
                     "SELECT id, username, password_hash, password_salt, role, banned FROM users WHERE lower(username) = lower(?)"
                 ).bind(username).first();
                 if (!user) {
+                    loginFailMap.set(ipKey, { count: (failRec ? failRec.count : 0) + 1, until: Date.now() + 15 * 60 * 1000 });
                     return json({ error: "Invalid username or password" }, 401, env, request);
                 }
                 if (user.banned) {
@@ -250,12 +359,21 @@ export default {
                 }
                 const hash = await hashPassword(password, user.password_salt);
                 if (!constantTimeEqual(hash, user.password_hash)) {
+                    loginFailMap.set(ipKey, { count: (failRec ? failRec.count : 0) + 1, until: Date.now() + 15 * 60 * 1000 });
+                    await logAudit(env, user.username, "login_failed", `Wrong password (country: ${reqCountry})`);
                     return json({ error: "Invalid username or password" }, 401, env, request);
                 }
+                loginFailMap.delete(ipKey);
                 const token = randomHex(32);
-                await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)")
-                    .bind(token, user.username, user.role)
-                    .run();
+                await env.DB.prepare("INSERT INTO sessions (token, username, role, country) VALUES (?, ?, ?, ?)")
+                    .bind(token, user.username, user.role, reqCountry)
+                    .run()
+                    .catch(async () => {
+                        await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)")
+                            .bind(token, user.username, user.role)
+                            .run();
+                    });
+                await logAudit(env, user.username, "login", `Country: ${reqCountry}`);
                 return json({ token, user: { username: user.username, role: user.role } }, 200, env, request);
             }
 
