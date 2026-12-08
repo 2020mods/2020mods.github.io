@@ -13,9 +13,15 @@ const USER_SESSION_MAX_MS = 14 * 24 * 60 * 60 * 1000;
 const SUPERADMIN_IDLE_MS = 6 * 60 * 60 * 1000;
 const SUPERADMIN_LOCK_MS = 10 * 60 * 1000;
 
+const REG_CODE_TTL_MS = 15 * 60 * 1000;
+const LOGIN_TICKET_TTL_MS = 10 * 60 * 1000;
+const DISCORD_STATE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@.]+(\.[^\s@.]+)+$/;
+
 const rateMap = new Map();
 const loginFailMap = new Map();
 const superLoginTimes = [];
+const emailCodeMap = new Map();
 let isolateSalt = null;
 
 function corsHeaders(env, request) {
@@ -86,6 +92,131 @@ function randomHex(bytes) {
 
 function isSuperadminUsername(username, env) {
     return Boolean(env.ADMIN_USERNAME && username && username.toLowerCase() === env.ADMIN_USERNAME.toLowerCase());
+}
+
+async function sha256Hex(value) {
+    return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+}
+
+function isEmailConfigured(env) {
+    return Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
+}
+
+function isDiscordConfigured(env) {
+    return Boolean(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
+}
+
+function siteBase(env, request) {
+    const allowed = (env.ALLOWED_ORIGIN || "https://2020mods.github.io").replace(/\/+$/, "");
+    const origin = request.headers.get("Origin") || "";
+    // Keep OAuth return URLs on a known host to avoid open redirects.
+    if (origin === allowed) return origin;
+    return allowed;
+}
+
+async function sendVerificationEmail(env, to, code) {
+    if (!isEmailConfigured(env)) return { ok: false, reason: "not_configured" };
+    const body = [
+        "Your 2020mods verification code",
+        "",
+        code,
+        "",
+        "The code is valid for 15 minutes. If you did not request it, ignore this e-mail.",
+    ].join("\n");
+    try {
+        const res = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                from: env.EMAIL_FROM,
+                to: [to],
+                subject: "2020mods verification code",
+                text: body,
+            }),
+        });
+        if (!res.ok) {
+            const detail = await res.text().catch(() => "");
+            return { ok: false, reason: `provider_${res.status}`, detail: detail.slice(0, 300) };
+        }
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, reason: "network", detail: String(err && err.message) };
+    }
+}
+
+function mailRateKey(request) {
+    return request.headers.get("CF-Connecting-IP") || "unknown";
+}
+
+function checkEmailCodeRate(request) {
+    const key = mailRateKey(request);
+    const now = Date.now();
+    const rec = emailCodeMap.get(key) || { stamps: [] };
+    rec.stamps = rec.stamps.filter((t) => now - t < 10 * 60 * 1000);
+    if (rec.stamps.length >= 5) {
+        emailCodeMap.set(key, rec);
+        return Math.max(1, Math.ceil((10 * 60 * 1000 - (now - rec.stamps[0])) / 1000));
+    }
+    rec.stamps.push(now);
+    emailCodeMap.set(key, rec);
+    if (emailCodeMap.size > 2000) {
+        for (const [k, v] of emailCodeMap.entries()) {
+            if (!v.stamps.length) emailCodeMap.delete(k);
+        }
+    }
+    return 0;
+}
+
+async function issueSession(env, username, role, request) {
+    const token = randomHex(32);
+    try {
+        await env.DB.prepare("INSERT INTO sessions (token, username, role, country) VALUES (?, ?, ?, ?)")
+            .bind(token, username, role, (request.cf && request.cf.country) || "")
+            .run();
+    } catch {
+        await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, ?)")
+            .bind(token, username, role)
+            .run();
+    }
+    return token;
+}
+
+async function discordAuthorizeUrl(env, request, state) {
+    const params = new URLSearchParams();
+    params.set("client_id", env.DISCORD_CLIENT_ID);
+    params.set("redirect_uri", siteBase(env, request) + "/forum/");
+    params.set("response_type", "code");
+    params.set("scope", "identify email");
+    params.set("state", state);
+    params.set("prompt", "consent");
+    return "https://discord.com/oauth2/authorize?" + params.toString();
+}
+
+async function exchangeDiscordCode(env, request, code) {
+    const form = new URLSearchParams();
+    form.set("client_id", env.DISCORD_CLIENT_ID);
+    form.set("client_secret", env.DISCORD_CLIENT_SECRET);
+    form.set("grant_type", "authorization_code");
+    form.set("code", code);
+    form.set("redirect_uri", siteBase(env, request) + "/forum/");
+    const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form,
+    });
+    if (!tokenRes.ok) return null;
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    if (!tokenData.access_token) return null;
+    const meRes = await fetch("https://discord.com/api/users/@me", {
+        headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    if (!meRes.ok) return null;
+    const me = await meRes.json().catch(() => ({}));
+    if (!me.id) return null;
+    return { id: String(me.id), email: typeof me.email === "string" ? me.email : "", verified: Boolean(me.verified) };
 }
 
 async function logAudit(env, username, action, details) {
@@ -253,11 +384,152 @@ export default {
                 return json({ ok: true }, 200, env, request);
             }
 
-            // POST /api/auth/register
+            // GET /api/auth/methods — which verification paths the server can offer
+            if (request.method === "GET" && path === "/api/auth/methods") {
+                return json(
+                    { discord: isDiscordConfigured(env), email: isEmailConfigured(env) },
+                    200,
+                    env,
+                    request
+                );
+            }
+
+            // POST /api/auth/register — step 1: create a pending registration and mail a code
             if (request.method === "POST" && path === "/api/auth/register") {
                 const payload = await request.json().catch(() => ({}));
                 if (!(await verifyTurnstile(payload.turnstileToken, env, request))) {
                     return json({ error: "Captcha verification failed" }, 400, env, request);
+                }
+                const username = cleanText(payload.username, MAX_USERNAME);
+                const password = typeof payload.password === "string" ? payload.password : "";
+                const email = cleanText(payload.email, 254).toLowerCase();
+                if (!/^[a-zA-Z0-9_-]{3,24}$/.test(username)) {
+                    return json({ error: "Username must be 3-24 chars (letters, digits, _ or -)" }, 400, env, request);
+                }
+                if (isSuperadminUsername(username, env)) {
+                    return json({ error: "Username is reserved" }, 409, env, request);
+                }
+                if (password.length < 6 || password.length > 128) {
+                    return json({ error: "Password must be 6-128 characters" }, 400, env, request);
+                }
+                if (!EMAIL_RE.test(email) || email.length > 254) {
+                    return json({ error: "Enter a valid e-mail address" }, 400, env, request);
+                }
+                if (!isEmailConfigured(env)) {
+                    return json(
+                        { error: "E-mail verification is not configured yet. Register with Discord instead." },
+                        503,
+                        env,
+                        request
+                    );
+                }
+                const limitedFor = checkEmailCodeRate(request);
+                if (limitedFor) {
+                    return json({ error: `Too many attempts. Try again in ${limitedFor}s.` }, 429, env, request);
+                }
+                const existing = await env.DB.prepare("SELECT id FROM users WHERE lower(username) = lower(?)")
+                    .bind(username)
+                    .first();
+                if (existing) {
+                    return json({ error: "Username is already taken" }, 409, env, request);
+                }
+                const emailTaken = await env.DB.prepare("SELECT id FROM users WHERE lower(email) = lower(?) AND email != ''")
+                    .bind(email)
+                    .first()
+                    .catch(() => null);
+                if (emailTaken) {
+                    return json({ error: "This e-mail is already registered" }, 409, env, request);
+                }
+
+                const salt = randomHex(16);
+                const hash = await hashPassword(password, salt);
+                const code = String(Math.floor(100000 + Math.random() * 900000));
+                const expiresAt = new Date(Date.now() + REG_CODE_TTL_MS).toISOString();
+                await env.DB.prepare(
+                    `INSERT INTO pending_registrations (username, kind, email, password_hash, password_salt, code_hash, attempts, expires_at)
+                     VALUES (?, 'email', ?, ?, ?, ?, 0, ?)
+                     ON CONFLICT(username) DO UPDATE SET kind = 'email', email = excluded.email,
+                        password_hash = excluded.password_hash, password_salt = excluded.password_salt,
+                        code_hash = excluded.code_hash, attempts = 0, expires_at = excluded.expires_at,
+                        created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+                )
+                    .bind(username, email, hash, salt, await sha256Hex(username.toLowerCase() + ":" + code), expiresAt)
+                    .run();
+
+                const sent = await sendVerificationEmail(env, email, code);
+                if (!sent.ok) {
+                    await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(username).run();
+                    await logAudit(env, username, "register_email_failed", String(sent.reason || "unknown"));
+                    return json({ error: "Could not send the verification e-mail. Try again later." }, 502, env, request);
+                }
+                await logAudit(env, username, "register_pending", `Code sent to ${email.replace(/^(.).*@/, "$1***@")}`);
+                return json({ pending: true, email }, 202, env, request);
+            }
+
+            // POST /api/auth/register/confirm — step 2: check the mailed code, create the account
+            if (request.method === "POST" && path === "/api/auth/register/confirm") {
+                const payload = await request.json().catch(() => ({}));
+                const username = cleanText(payload.username, MAX_USERNAME);
+                const code = cleanText(payload.code, 12);
+                if (!username || !/^\d{6}$/.test(code)) {
+                    return json({ error: "Enter the 6-digit code from the e-mail" }, 400, env, request);
+                }
+                const pending = await env.DB.prepare(
+                    "SELECT username, kind, email, password_hash, password_salt, code_hash, attempts, expires_at FROM pending_registrations WHERE username = ?"
+                )
+                    .bind(username)
+                    .first();
+                if (!pending) {
+                    return json({ error: "No pending registration found. Start again." }, 404, env, request);
+                }
+                if (pending.kind !== "email") {
+                    return json({ error: "Finish verification through Discord." }, 400, env, request);
+                }
+                if (new Date(pending.expires_at).getTime() < Date.now()) {
+                    await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(username).run();
+                    return json({ error: "The code has expired. Request a new one." }, 410, env, request);
+                }
+                if (pending.attempts >= 6) {
+                    return json({ error: "Too many wrong codes. Request a new one." }, 429, env, request);
+                }
+                const expected = await sha256Hex(username.toLowerCase() + ":" + code);
+                if (!constantTimeEqual(expected, pending.code_hash)) {
+                    await env.DB.prepare("UPDATE pending_registrations SET attempts = attempts + 1 WHERE username = ?")
+                        .bind(username)
+                        .run();
+                    return json({ error: "Wrong code" }, 400, env, request);
+                }
+                const taken = await env.DB.prepare("SELECT id FROM users WHERE lower(username) = lower(?)")
+                    .bind(username)
+                    .first();
+                if (taken) {
+                    await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(username).run();
+                    return json({ error: "Username is already taken" }, 409, env, request);
+                }
+                try {
+                    await env.DB.prepare(
+                        "INSERT INTO users (username, password_hash, password_salt, role, email, verified_by) VALUES (?, ?, ?, 'user', ?, 'email')"
+                    )
+                        .bind(pending.username, pending.password_hash, pending.password_salt, pending.email)
+                        .run();
+                } catch {
+                    return json({ error: "Could not create the account. Try again." }, 500, env, request);
+                }
+                await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(username).run();
+
+                const token = await issueSession(env, pending.username, "user", request);
+                await logAudit(env, pending.username, "register", `Account created (e-mail verified)`);
+                return json({ token, user: { username: pending.username, role: "user" } }, 201, env, request);
+            }
+
+            // POST /api/auth/discord/start — hand the client a Discord authorize URL
+            if (request.method === "POST" && path === "/api/auth/discord/start") {
+                const payload = await request.json().catch(() => ({}));
+                if (!(await verifyTurnstile(payload.turnstileToken, env, request))) {
+                    return json({ error: "Captcha verification failed" }, 400, env, request);
+                }
+                if (!isDiscordConfigured(env)) {
+                    return json({ error: "Discord verification is not configured yet." }, 503, env, request);
                 }
                 const username = cleanText(payload.username, MAX_USERNAME);
                 const password = typeof payload.password === "string" ? payload.password : "";
@@ -278,17 +550,173 @@ export default {
                 }
                 const salt = randomHex(16);
                 const hash = await hashPassword(password, salt);
+                const state = randomHex(24);
                 await env.DB.prepare(
-                    "INSERT INTO users (username, password_hash, password_salt, role) VALUES (?, ?, ?, 'user')"
-                ).bind(username, hash, salt).run();
-
-                const token = randomHex(32);
-                await env.DB.prepare("INSERT INTO sessions (token, username, role) VALUES (?, ?, 'user')")
-                    .bind(token, username)
+                    `INSERT INTO pending_registrations (username, kind, email, password_hash, password_salt, code_hash, attempts, expires_at)
+                     VALUES (?, 'discord', '', ?, ?, '', 0, ?)
+                     ON CONFLICT(username) DO UPDATE SET kind = 'discord', email = '', password_hash = excluded.password_hash,
+                        password_salt = excluded.password_salt, code_hash = '', attempts = 0, expires_at = excluded.expires_at,
+                        created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+                )
+                    .bind(username, hash, salt, new Date(Date.now() + DISCORD_STATE_TTL_MS).toISOString())
                     .run();
-                await logAudit(env, username, "register", "Account created");
+                await env.DB.prepare("INSERT INTO discord_states (state, username, expires_at) VALUES (?, ?, ?)")
+                    .bind(state, username, new Date(Date.now() + DISCORD_STATE_TTL_MS).toISOString())
+                    .run();
+                return json({ url: await discordAuthorizeUrl(env, request, state) }, 200, env, request);
+            }
 
-                return json({ token, user: { username, role: "user" } }, 201, env, request);
+            // POST /api/auth/discord/callback — verify Discord account, then create the account
+            if (request.method === "POST" && path === "/api/auth/discord/callback") {
+                const payload = await request.json().catch(() => ({}));
+                const code = cleanText(payload.code, 512);
+                const state = cleanText(payload.state, 128);
+                if (!code || !state) {
+                    return json({ error: "Discord did not return a code" }, 400, env, request);
+                }
+                if (!isDiscordConfigured(env)) {
+                    return json({ error: "Discord verification is not configured yet." }, 503, env, request);
+                }
+                const stateRow = await env.DB.prepare(
+                    "SELECT state, username, expires_at FROM discord_states WHERE state = ?"
+                )
+                    .bind(state)
+                    .first();
+                if (!stateRow) {
+                    return json({ error: "This Discord link has expired. Start again." }, 410, env, request);
+                }
+                await env.DB.prepare("DELETE FROM discord_states WHERE state = ?").bind(state).run();
+                if (new Date(stateRow.expires_at).getTime() < Date.now()) {
+                    return json({ error: "This Discord link has expired. Start again." }, 410, env, request);
+                }
+                const discord = await exchangeDiscordCode(env, request, code);
+                if (!discord) {
+                    return json({ error: "Discord verification failed. Try again." }, 400, env, request);
+                }
+                if (!discord.verified) {
+                    return json({ error: "Confirm your e-mail inside Discord first, then retry." }, 400, env, request);
+                }
+                const pending = await env.DB.prepare(
+                    "SELECT username, kind, email, password_hash, password_salt, expires_at FROM pending_registrations WHERE username = ?"
+                )
+                    .bind(stateRow.username)
+                    .first();
+                if (!pending || pending.kind !== "discord") {
+                    return json({ error: "Registration expired. Start again." }, 410, env, request);
+                }
+                if (new Date(pending.expires_at).getTime() < Date.now()) {
+                    await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(pending.username).run();
+                    return json({ error: "Registration expired. Start again." }, 410, env, request);
+                }
+                const allTaken = await env.DB.prepare(
+                    "SELECT username, email, discord_id FROM users WHERE lower(username) = lower(?) OR discord_id = ? OR (email != '' AND lower(email) = lower(?))"
+                )
+                    .bind(pending.username, discord.id, discord.email || "")
+                    .first();
+                if (allTaken) {
+                    await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(pending.username).run();
+                    const why =
+                        String(allTaken.discord_id || "") === discord.id
+                            ? "This Discord account is already linked to a forum account"
+                            : "This username or e-mail is already registered";
+                    return json({ error: why }, 409, env, request);
+                }
+                try {
+                    await env.DB.prepare(
+                        "INSERT INTO users (username, password_hash, password_salt, role, email, discord_id, verified_by) VALUES (?, ?, ?, 'user', ?, ?, 'discord')"
+                    )
+                        .bind(pending.username, pending.password_hash, pending.password_salt, discord.email || "", discord.id)
+                        .run();
+                } catch {
+                    return json({ error: "Could not create the account. Try again." }, 500, env, request);
+                }
+                await env.DB.prepare("DELETE FROM pending_registrations WHERE username = ?").bind(pending.username).run();
+
+                const token = await issueSession(env, pending.username, "user", request);
+                await logAudit(env, pending.username, "register", "Account created (Discord verified)");
+                return json({ token, user: { username: pending.username, role: "user" } }, 201, env, request);
+            }
+
+            // POST /api/auth/discord/login — log in with Discord (also covers accounts registered by e-mail)
+            if (request.method === "POST" && path === "/api/auth/discord/login") {
+                if (!isDiscordConfigured(env)) {
+                    return json({ error: "Discord verification is not configured yet." }, 503, env, request);
+                }
+                const state = "login:" + randomHex(24);
+                await env.DB.prepare("INSERT INTO discord_states (state, username, expires_at) VALUES (?, 'login', ?)")
+                    .bind(state, new Date(Date.now() + DISCORD_STATE_TTL_MS).toISOString())
+                    .run();
+                return json({ url: await discordAuthorizeUrl(env, request, state) }, 200, env, request);
+            }
+
+            // POST /api/auth/discord/login/finish — exchange code -> one-time session ticket
+            if (request.method === "POST" && path === "/api/auth/discord/login/finish") {
+                const payload = await request.json().catch(() => ({}));
+                const code = cleanText(payload.code, 512);
+                const state = cleanText(payload.state, 128);
+                if (!code || !state || !isDiscordConfigured(env)) {
+                    return json({ error: "Discord login failed. Try again." }, 400, env, request);
+                }
+                const stateRow = await env.DB.prepare(
+                    "SELECT state, username, expires_at FROM discord_states WHERE state = ? AND username = 'login'"
+                )
+                    .bind(state)
+                    .first();
+                if (!stateRow) {
+                    return json({ error: "This Discord link has expired. Start again." }, 410, env, request);
+                }
+                await env.DB.prepare("DELETE FROM discord_states WHERE state = ?").bind(state).run();
+                const discord = await exchangeDiscordCode(env, request, code);
+                if (!discord) {
+                    return json({ error: "Discord verification failed. Try again." }, 400, env, request);
+                }
+                const user = await env.DB.prepare(
+                    "SELECT username, role, banned FROM users WHERE discord_id = ? AND discord_id != ''"
+                )
+                    .bind(discord.id)
+                    .first();
+                if (!user) {
+                    return json({ error: "No forum account is linked to this Discord. Register first." }, 404, env, request);
+                }
+                if (user.banned) {
+                    return json({ error: "This account is banned" }, 403, env, request);
+                }
+                const ticket = randomHex(24);
+                await env.DB.prepare("INSERT INTO login_tickets (ticket, username, expires_at) VALUES (?, ?, ?)")
+                    .bind(ticket, user.username, new Date(Date.now() + LOGIN_TICKET_TTL_MS).toISOString())
+                    .run();
+                return json({ ticket, username: user.username }, 200, env, request);
+            }
+
+            // POST /api/auth/ticket — exchange a one-time ticket for a session
+            if (request.method === "POST" && path === "/api/auth/ticket") {
+                const payload = await request.json().catch(() => ({}));
+                const ticket = cleanText(payload.ticket, 128);
+                if (!ticket) {
+                    return json({ error: "Invalid ticket" }, 400, env, request);
+                }
+                const row = await env.DB.prepare("SELECT ticket, username, expires_at FROM login_tickets WHERE ticket = ?")
+                    .bind(ticket)
+                    .first();
+                if (!row) {
+                    return json({ error: "This login link has expired. Try again." }, 410, env, request);
+                }
+                await env.DB.prepare("DELETE FROM login_tickets WHERE ticket = ?").bind(ticket).run();
+                if (new Date(row.expires_at).getTime() < Date.now()) {
+                    return json({ error: "This login link has expired. Try again." }, 410, env, request);
+                }
+                const user = await env.DB.prepare("SELECT username, role, banned FROM users WHERE username = ?")
+                    .bind(row.username)
+                    .first();
+                if (!user) {
+                    return json({ error: "Account not found" }, 404, env, request);
+                }
+                if (user.banned) {
+                    return json({ error: "This account is banned" }, 403, env, request);
+                }
+                const token = await issueSession(env, user.username, user.role, request);
+                await logAudit(env, user.username, "login", "Signed in with Discord");
+                return json({ token, user: { username: user.username, role: user.role } }, 200, env, request);
             }
 
             // POST /api/auth/login

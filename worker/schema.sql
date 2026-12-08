@@ -5,6 +5,9 @@ CREATE TABLE IF NOT EXISTS users (
     password_salt TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user',
     banned INTEGER NOT NULL DEFAULT 0,
+    email TEXT NOT NULL DEFAULT '',
+    discord_id TEXT NOT NULL DEFAULT '',
+    verified_by TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -95,6 +98,32 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
+CREATE TABLE IF NOT EXISTS pending_registrations (
+    username TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'email',
+    email TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    code_hash TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS discord_states (
+    state TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS login_tickets (
+    ticket TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_threads_board_updated ON threads(board, pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_thread ON posts(thread_id, id ASC);
 CREATE INDEX IF NOT EXISTS idx_wall_profile ON wall_posts(profile_username, id DESC);
@@ -102,3 +131,5 @@ CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
 CREATE INDEX IF NOT EXISTS idx_warnings_target ON warnings(target_username, id DESC);
 CREATE INDEX IF NOT EXISTS idx_pings_resolved ON admin_pings(resolved, id DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(username, id DESC);
+CREATE INDEX IF NOT EXISTS idx_discord_states_expires ON discord_states(expires_at);
+CREATE INDEX IF NOT EXISTS idx_login_tickets_expires ON login_tickets(expires_at);

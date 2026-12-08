@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#111214">
-    <meta name="description" content="Mods, archived projects, and suggestions for 2020mods.">
-    <title>Mods — 2020mods</title>
+    <meta name="description" content="2020mods archive: plans, ready mods, dead mods, and ideas.">
+    <title>Archive — 2020mods</title>
     <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-    <link rel="stylesheet" href="../style.css?v=3">
+    <link rel="stylesheet" href="../style.css?v=4">
 </head>
 <body>
     <div class="site-shell">
@@ -21,19 +21,21 @@
         </header>
 
         <main class="page-content page-content--wide">
-            <h1 class="sr-only">Mods and projects</h1>
+            <h1 class="sr-only">Mods archive</h1>
             <div class="mods-layout">
-                <aside class="mods-sidebar" aria-label="Mods sections">
-                    <label class="sidebar-tab" for="tab-active">mods</label>
+                <aside class="mods-sidebar" aria-label="Archive sections">
+                    <label class="sidebar-tab" for="tab-plans">plans</label>
                     <label class="sidebar-tab" for="tab-dead">dead mods</label>
-                    <label class="sidebar-tab" for="tab-suggestions">suggestions</label>
+                    <label class="sidebar-tab" for="tab-ready">ready mods</label>
+                    <label class="sidebar-tab" for="tab-ideas">ideas</label>
                 </aside>
 
                 <div class="mods-panels">
-                    <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-active" checked>
-                    <section class="tab-panel empty-card" aria-labelledby="active-title">
-                        <h2 id="active-title">No active mods</h2>
-                        <p class="empty-copy">There are no active projects right now. Discontinued projects are available in the dead mods section.</p>
+                    <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-plans" checked>
+                    <section class="tab-panel empty-card" aria-labelledby="plans-title">
+                        <h2 id="plans-title">Plans</h2>
+                        <p class="empty-copy">No plans announced yet. Upcoming projects will be listed here as soon as there is something to show.</p>
+                        <p class="empty-copy">Follow <a href="https://x.com/2020mods" target="_blank" rel="noopener noreferrer">@2020mods on Twitter</a> or watch the <a href="../forum/">forum</a> for announcements.</p>
                     </section>
 
                     <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-dead">
@@ -59,10 +61,18 @@
                         </article>
                     </section>
 
-                    <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-suggestions">
-                    <section class="tab-panel empty-card" aria-labelledby="suggestions-title">
-                        <h2 id="suggestions-title">Suggestions &amp; feedback</h2>
-                        <p class="empty-copy">Share ideas, bug reports, and anonymous feedback on the <a href="../forum/">2020mods forum</a> (Suggestions board).</p>
+                    <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-ready">
+                    <section class="tab-panel empty-card" aria-labelledby="ready-title">
+                        <h2 id="ready-title">Ready mods</h2>
+                        <p class="empty-copy">No released mods right now. Finished projects will appear here with a description, changelog, and a download link.</p>
+                        <p class="empty-copy">Discontinued work lives in the <strong>dead mods</strong> section.</p>
+                    </section>
+
+                    <input class="tab-input sr-only" type="radio" name="mods-tab" id="tab-ideas">
+                    <section class="tab-panel empty-card" aria-labelledby="ideas-title">
+                        <h2 id="ideas-title">Ideas &amp; suggestions</h2>
+                        <p class="empty-copy">Share ideas, bug reports, and anonymous feedback on the 2020mods forum — the Suggestions board is open to everyone.</p>
+                        <p class="panel-cta"><a class="panel-btn" href="../forum/#suggestions">open Suggestions</a></p>
                     </section>
                 </div>
             </div>
