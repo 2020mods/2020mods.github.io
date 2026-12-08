@@ -89,6 +89,23 @@
     line-height: 1.45;
 }
 
+.forum-hint {
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.forum-chip {
+    display: inline-block;
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    background-color: var(--bg);
+    color: var(--accent);
+    font-size: 13px;
+    line-height: 1.4;
+}
+
 .thread-list {
     display: grid;
     gap: 8px;

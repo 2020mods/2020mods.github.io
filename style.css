@@ -198,20 +198,44 @@ img {
     border-color: var(--border-strong);
 }
 
-.mods-layout:has(#tab-active:checked) .sidebar-tab[for="tab-active"],
+.mods-layout:has(#tab-plans:checked) .sidebar-tab[for="tab-plans"],
 .mods-layout:has(#tab-dead:checked) .sidebar-tab[for="tab-dead"],
-.mods-layout:has(#tab-suggestions:checked) .sidebar-tab[for="tab-suggestions"] {
+.mods-layout:has(#tab-ready:checked) .sidebar-tab[for="tab-ready"],
+.mods-layout:has(#tab-ideas:checked) .sidebar-tab[for="tab-ideas"] {
     background-color: var(--accent);
     border-color: var(--accent);
     color: var(--accent-text);
     font-weight: 700;
 }
 
-.mods-layout:has(#tab-active:focus-visible) .sidebar-tab[for="tab-active"],
+.mods-layout:has(#tab-plans:focus-visible) .sidebar-tab[for="tab-plans"],
 .mods-layout:has(#tab-dead:focus-visible) .sidebar-tab[for="tab-dead"],
-.mods-layout:has(#tab-suggestions:focus-visible) .sidebar-tab[for="tab-suggestions"] {
+.mods-layout:has(#tab-ready:focus-visible) .sidebar-tab[for="tab-ready"],
+.mods-layout:has(#tab-ideas:focus-visible) .sidebar-tab[for="tab-ideas"] {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+}
+
+.panel-cta {
+    margin: 14px 0 0;
+}
+
+.panel-btn {
+    display: inline-block;
+    padding: 6px 12px;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    background-color: var(--bg);
+    font-size: 16px;
+    line-height: 1.25;
+    text-decoration: none;
+}
+
+.panel-btn:hover,
+.panel-btn:focus-visible {
+    background-color: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
 }
 
 .mods-panels {

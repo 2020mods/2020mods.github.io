@@ -17,6 +17,7 @@
     let cpTab = "users";
     let cpPostsSubTab = "threads";
     let cpAuditUser = null;
+    let pendingAuthError = "";
 
     function el(tag, attrs, text) {
         const node = document.createElement(tag);
@@ -161,6 +162,14 @@
         if (raw === "settings") return { mode: "settings" };
         if (raw === "control") return { mode: "control" };
         if (raw === "pings") return { mode: "pings" };
+        if (raw === "verify" || raw.startsWith("verify/")) {
+            const parts = raw.split("/");
+            return {
+                mode: "verify",
+                username: parts[1] ? decodeURIComponent(parts[1]) : "",
+                email: parts[2] ? decodeURIComponent(parts[2]) : "",
+            };
+        }
         const userMatch = raw.match(/^user\/([^/]+)$/);
         if (userMatch) return { mode: "user", username: decodeURIComponent(userMatch[1]) };
         const threadMatch = raw.match(/^thread\/(\d+)$/);
@@ -552,6 +561,85 @@
         }
     }
 
+    function completeLogin(data) {
+        sessionToken = data.token;
+        currentUser = data.user;
+        localStorage.setItem(TOKEN_KEY, sessionToken);
+        syncHiddenFooterLink();
+        window.location.hash = "#mods";
+    }
+
+    // Handles ?code=...&state=... that Discord appends to /forum/ after OAuth.
+    async function handleOAuthReturn() {
+        const params = new URLSearchParams(window.location.search || "");
+        const code = params.get("code");
+        const state = params.get("state");
+        const rawHash = (window.location.hash || "").replace(/^#/, "");
+        const isLogin = Boolean(state && state.startsWith("login:"));
+        let clearHash = "";
+        if (rawHash === "verify" || rawHash.startsWith("verify/")) clearHash = "#verify";
+        else if (isLogin) clearHash = "#auth";
+        else clearHash = "#auth";
+        if (!code || !state) {
+            params.delete("error");
+            return;
+        }
+        if (!API) {
+            window.location.replace("/forum/" + clearHash);
+            return;
+        }
+        try {
+            const data = await apiFetch(isLogin ? "/api/auth/discord/login/finish" : "/api/auth/discord/callback", {
+                method: "POST",
+                body: JSON.stringify({ code, state }),
+            });
+            if (isLogin) {
+                const session = await apiFetch("/api/auth/ticket", {
+                    method: "POST",
+                    body: JSON.stringify({ ticket: data.ticket }),
+                });
+                localStorage.setItem(TOKEN_KEY, session.token);
+                window.location.replace("/forum/#mods");
+                return;
+            }
+            localStorage.setItem(TOKEN_KEY, data.token);
+            window.location.replace("/forum/#mods");
+        } catch (err) {
+            pendingAuthError = "Discord verification failed: " + err.message;
+            window.location.replace("/forum/" + clearHash);
+        }
+    }
+
+    function mountTurnstile(wrap, onChange) {
+        const holder = { token: "", widgetId: null };
+        const siteKey = (window.TURNSTILE_SITE_KEY || "").trim();
+        if (!siteKey) return holder;
+        function draw() {
+            if (window.turnstile && typeof window.turnstile.render === "function") {
+                holder.widgetId = window.turnstile.render(wrap, {
+                    sitekey: siteKey,
+                    theme: "dark",
+                    callback: (token) => {
+                        holder.token = token;
+                        if (onChange) onChange(token);
+                    },
+                    "expired-callback": () => {
+                        holder.token = "";
+                        if (onChange) onChange("");
+                    },
+                });
+            } else {
+                setTimeout(draw, 250);
+            }
+        }
+        draw();
+        holder.reset = () => {
+            holder.token = "";
+            if (window.turnstile && holder.widgetId !== null) window.turnstile.reset(holder.widgetId);
+        };
+        return holder;
+    }
+
     async function renderAuthPage() {
         app.textContent = "";
         app.appendChild(renderBoardBar("auth"));
@@ -572,13 +660,29 @@
         const formWrap = el("div");
         app.appendChild(formWrap);
 
-        async function drawForm() {
+        let methods = { discord: false, email: false };
+        try {
+            methods = await fetch(API + "/api/auth/methods").then((r) => r.json());
+        } catch {
+            methods = { discord: false, email: false };
+        }
+
+        function drawError(target) {
+            if (!pendingAuthError) return;
+            target.appendChild(el("p", { className: "forum-notice" }, pendingAuthError));
+            pendingAuthError = "";
+        }
+
+        function drawForm() {
             formWrap.textContent = "";
             loginTab.className = "forum-btn" + (mode === "login" ? " active" : "");
             regTab.className = "forum-btn" + (mode === "register" ? " active" : "");
 
             const form = el("form", { className: "forum-form" });
-            form.appendChild(el("h2", null, mode === "login" ? "Log in" : "Create account (no email or phone required)"));
+            form.appendChild(
+                el("h2", null, mode === "login" ? "Log in" : "Create account — verify you are not a bot")
+            );
+            drawError(form);
 
             const userField = el("div", { className: "forum-field" });
             userField.appendChild(el("label", { for: "auth-user" }, "Username"));
@@ -605,73 +709,157 @@
             passField.appendChild(passInput);
             form.appendChild(passField);
 
-            const turnstileWrap = el("div", { className: "forum-field" });
-            form.appendChild(turnstileWrap);
+            // Register only: e-mail field for the code path
+            let emailInput = null;
+            let chipBar = null;
+            if (mode === "register") {
+                chipBar = el("div", { className: "forum-actions" });
+                if (methods.discord) {
+                    chipBar.appendChild(el("span", { className: "forum-chip" }, "Discord ✓"));
+                }
+                if (methods.email) {
+                    chipBar.appendChild(el("span", { className: "forum-chip" }, "E-mail code ✓"));
+                }
+                if (!methods.discord && !methods.email) {
+                    chipBar.appendChild(el("span", { className: "forum-chip" }, "Verification is not configured yet"));
+                }
+                form.appendChild(chipBar);
 
-            let turnstileToken = "";
-            let turnstileWidgetId = null;
-            const siteKey = (window.TURNSTILE_SITE_KEY || "").trim();
-
-            function mountTurnstile() {
-                if (!siteKey) return;
-                if (window.turnstile && typeof window.turnstile.render === "function") {
-                    turnstileWidgetId = window.turnstile.render(turnstileWrap, {
-                        sitekey: siteKey,
-                        theme: "dark",
-                        callback: (token) => {
-                            turnstileToken = token;
-                        },
-                        "expired-callback": () => {
-                            turnstileToken = "";
-                        },
+                if (methods.email) {
+                    const emailField = el("div", { className: "forum-field" });
+                    emailField.appendChild(el("label", { for: "auth-email" }, "E-mail (for the verification code)"));
+                    emailInput = el("input", {
+                        id: "auth-email",
+                        className: "forum-input",
+                        type: "email",
+                        maxlength: "254",
+                        autocomplete: "email",
+                        placeholder: "you@example.com",
+                        required: "required",
                     });
-                } else {
-                    setTimeout(mountTurnstile, 250);
+                    emailField.appendChild(emailInput);
+                    form.appendChild(emailField);
                 }
             }
-            mountTurnstile();
+
+            const turnstileWrap = el("div", { className: "forum-field" });
+            form.appendChild(turnstileWrap);
+            const turnstile = mountTurnstile(turnstileWrap);
 
             const actions = el("div", { className: "forum-actions" });
-            const submitBtn = el("button", { type: "submit", className: "forum-btn" }, mode === "login" ? "Log in" : "Register");
+            const submitBtn = el(
+                "button",
+                { type: "submit", className: "forum-btn" },
+                mode === "login" ? "Log in" : methods.email ? "Send code" : "Register"
+            );
             const msg = el("span", { className: "forum-status-msg" }, "");
             actions.appendChild(submitBtn);
+
+            let discordBtn = null;
+            if (mode === "register" && methods.discord) {
+                discordBtn = el("button", { type: "button", className: "forum-btn active" }, "Verify with Discord");
+                actions.appendChild(discordBtn);
+            }
             actions.appendChild(msg);
             form.appendChild(actions);
 
+            if (mode === "register" && methods.discord && !methods.email) {
+                form.insertBefore(
+                    el("p", { className: "forum-hint" }, "Discord is the only verification method right now."),
+                    chipBar
+                );
+            }
+
             form.addEventListener("submit", async (e) => {
                 e.preventDefault();
-                if (siteKey && !turnstileToken) {
+                if (turnstile.token === "" && (window.TURNSTILE_SITE_KEY || "").trim()) {
                     msg.textContent = "Please complete the captcha.";
                     return;
                 }
                 submitBtn.disabled = true;
                 msg.textContent = "Please wait...";
                 try {
-                    const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/register";
-                    const data = await apiFetch(endpoint, {
+                    if (mode === "login") {
+                        const data = await apiFetch("/api/auth/login", {
+                            method: "POST",
+                            body: JSON.stringify({
+                                username: userInput.value,
+                                password: passInput.value,
+                                turnstileToken: turnstile.token,
+                            }),
+                        });
+                        completeLogin(data);
+                        return;
+                    }
+                    if (!methods.email) {
+                        msg.textContent = "E-mail verification is unavailable. Use Discord.";
+                        submitBtn.disabled = false;
+                        return;
+                    }
+                    const data = await apiFetch("/api/auth/register", {
                         method: "POST",
                         body: JSON.stringify({
                             username: userInput.value,
                             password: passInput.value,
-                            turnstileToken,
+                            email: emailInput.value,
+                            turnstileToken: turnstile.token,
                         }),
                     });
-                    sessionToken = data.token;
-                    currentUser = data.user;
-                    localStorage.setItem(TOKEN_KEY, sessionToken);
-                    syncHiddenFooterLink();
-                    window.location.hash = "#mods";
+                    window.location.hash = "#verify/" + encodeURIComponent(userInput.value) + "/" + encodeURIComponent(data.email || "");
                 } catch (err) {
                     msg.textContent = "Error: " + err.message;
                     submitBtn.disabled = false;
-                    turnstileToken = "";
-                    if (window.turnstile && turnstileWidgetId !== null) {
-                        window.turnstile.reset(turnstileWidgetId);
-                    }
+                    turnstile.reset();
                 }
             });
 
+            if (discordBtn) {
+                discordBtn.addEventListener("click", async () => {
+                    if (turnstile.token === "" && (window.TURNSTILE_SITE_KEY || "").trim()) {
+                        msg.textContent = "Please complete the captcha first.";
+                        return;
+                    }
+                    discordBtn.disabled = true;
+                    submitBtn.disabled = true;
+                    msg.textContent = "Redirecting to Discord...";
+                    try {
+                        const data = await apiFetch("/api/auth/discord/start", {
+                            method: "POST",
+                            body: JSON.stringify({
+                                username: userInput.value,
+                                password: passInput.value,
+                                turnstileToken: turnstile.token,
+                            }),
+                        });
+                        window.location.href = data.url;
+                    } catch (err) {
+                        msg.textContent = "Error: " + err.message;
+                        discordBtn.disabled = false;
+                        submitBtn.disabled = false;
+                        turnstile.reset();
+                    }
+                });
+            }
+
             formWrap.appendChild(form);
+
+            if (mode === "login" && methods.discord) {
+                const alt = el("div", { className: "forum-form" });
+                alt.appendChild(el("p", { className: "forum-hint" }, "Registered through Discord? Skip the password."));
+                const dlogin = el("button", { type: "button", className: "forum-btn" }, "Log in with Discord");
+                alt.appendChild(dlogin);
+                dlogin.addEventListener("click", async () => {
+                    dlogin.disabled = true;
+                    try {
+                        const data = await apiFetch("/api/auth/discord/login", { method: "POST", body: "{}" });
+                        window.location.href = data.url;
+                    } catch (err) {
+                        dlogin.disabled = false;
+                        alt.appendChild(el("p", { className: "forum-status-msg" }, "Error: " + err.message));
+                    }
+                });
+                formWrap.appendChild(alt);
+            }
         }
 
         loginTab.addEventListener("click", () => {
@@ -683,6 +871,77 @@
             drawForm();
         });
         drawForm();
+    }
+
+    async function renderVerifyPage(username, email) {
+        app.textContent = "";
+        app.appendChild(renderBoardBar("auth"));
+
+        const header = el("div", { className: "board-header" });
+        header.appendChild(el("h1", { id: "forum-title" }, "Check your e-mail"));
+        app.appendChild(header);
+
+        const form = el("form", { className: "forum-form" });
+        form.appendChild(
+            el(
+                "p",
+                { className: "forum-hint" },
+                "We sent a 6-digit code to " + (email || "your e-mail") + ". It is valid for 15 minutes."
+            )
+        );
+        drawVerifyError(form);
+
+        const field = el("div", { className: "forum-field" });
+        field.appendChild(el("label", { for: "verify-code" }, "Verification code"));
+        const codeInput = el("input", {
+            id: "verify-code",
+            className: "forum-input",
+            type: "text",
+            inputmode: "numeric",
+            maxlength: "6",
+            pattern: "[0-9]{6}",
+            autocomplete: "one-time-code",
+            required: "required",
+        });
+        field.appendChild(codeInput);
+        form.appendChild(field);
+
+        const actions = el("div", { className: "forum-actions" });
+        const submitBtn = el("button", { type: "submit", className: "forum-btn active" }, "Confirm");
+        const msg = el("span", { className: "forum-status-msg" }, "");
+        actions.appendChild(submitBtn);
+        actions.appendChild(msg);
+        form.appendChild(actions);
+
+        form.appendChild(
+            el("p", { className: "forum-hint" }, "Wrong e-mail or code expired? Go back to the register tab and start again.")
+        );
+        const backLink = el("a", { href: "#auth", className: "forum-btn" }, "Back to account page");
+        form.appendChild(backLink);
+
+        form.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            submitBtn.disabled = true;
+            msg.textContent = "Checking...";
+            try {
+                const data = await apiFetch("/api/auth/register/confirm", {
+                    method: "POST",
+                    body: JSON.stringify({ username, code: codeInput.value.trim() }),
+                });
+                completeLogin(data);
+            } catch (err) {
+                msg.textContent = "Error: " + err.message;
+                submitBtn.disabled = false;
+            }
+        });
+
+        app.appendChild(form);
+    }
+
+    function drawVerifyError(target) {
+        if (!pendingAuthError) return;
+        target.appendChild(el("p", { className: "forum-notice" }, pendingAuthError));
+        pendingAuthError = "";
     }
 
     async function renderAdminPings() {
@@ -1485,6 +1744,13 @@
         const state = parseHash();
         showNewThreadForm = false;
         if (state.mode === "auth") renderAuthPage();
+        else if (state.mode === "verify") {
+            if (!state.username) {
+                window.location.hash = "#auth";
+                return;
+            }
+            renderVerifyPage(state.username, state.email);
+        }
         else if (state.mode === "settings") renderSettingsPage();
         else if (state.mode === "control") renderSuperadminPanel();
         else if (state.mode === "pings") renderAdminPings();
@@ -1494,5 +1760,22 @@
     }
 
     window.addEventListener("hashchange", route);
-    initSession().then(route);
+    (async () => {
+        const params = new URLSearchParams(window.location.search || "");
+        if (params.get("error") && params.get("state")) {
+            pendingAuthError =
+                params.get("error") === "access_denied"
+                    ? "Discord authorisation was cancelled. Nothing was created."
+                    : "Discord authorisation failed (" + params.get("error") + ").";
+            const isLogin = (params.get("state") || "").startsWith("login:");
+            window.location.replace("/forum/" + (isLogin ? "#auth" : "#auth"));
+            return;
+        }
+        if (params.get("code") && params.get("state")) {
+            await handleOAuthReturn();
+            return;
+        }
+        await initSession();
+        route();
+    })();
 })();
